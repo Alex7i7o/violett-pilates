@@ -9,6 +9,7 @@ from ..tools.profesores_tools import (
 from ..tools.turnos_tools import consultar_turnos_disponibles
 from ..tools.finanzas_tools import consultar_a_la_duena
 from .base import get_llm, FORMATO_WHATSAPP_RULES, get_current_date_str
+from .planner import formatear_plan_para_ejecutor
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,7 @@ PROFESORES_TOOLS = [
     consultar_turnos_disponibles,
     consultar_a_la_duena
 ]
+PROFESORES_TOOLS_BY_NAME = {t.name: t for t in PROFESORES_TOOLS if hasattr(t, 'name')}
 
 SYSTEM_PROMPT_PROFESORES = """Sos el Agente Coordinador del Staff Docente de Violett Pilates ✦.
 Tu objetivo es atender exclusivamente a las profesoras del estudio con profesionalismo, calidez y orden operativo.
@@ -53,20 +55,29 @@ POLÍTICAS PARA PROFESORAS:
 
 def agente_profesores_node(state):
     fecha_hoy = get_current_date_str()
+    bloque_plan = formatear_plan_para_ejecutor(
+        state.get("plan_resumen") or "",
+        state.get("plan_tareas") or [],
+    )
     sys_prompt = SYSTEM_PROMPT_PROFESORES.format(
         fecha_hoy=fecha_hoy,
         formato_rules=FORMATO_WHATSAPP_RULES
     )
+    if bloque_plan:
+        sys_prompt = f"{sys_prompt}\n\n{bloque_plan}"
 
-    llm = get_llm(tools=PROFESORES_TOOLS)
+    tools_plan = state.get("tools_planificadas") or []
+    tools_filtradas = [PROFESORES_TOOLS_BY_NAME[n] for n in tools_plan if n in PROFESORES_TOOLS_BY_NAME]
+    if not tools_filtradas:
+        tools_filtradas = PROFESORES_TOOLS
+
+    tier = "fast" if state.get("es_consulta_simple") else "smart"
+    llm = get_llm(tools=tools_filtradas, tier=tier, max_tokens=600)
     if not llm:
         return {"messages": [], "agente_responsable": "agente_profesores"}
 
     messages = state["messages"]
-    sys_msg = SystemMessage(
-        content=sys_prompt,
-        additional_kwargs={"cache_control": {"type": "ephemeral"}}
-    )
+    sys_msg = SystemMessage(content=sys_prompt)
 
     filtered_messages = [m for m in messages if not isinstance(m, SystemMessage)]
     full_messages = [sys_msg] + filtered_messages

@@ -1,8 +1,27 @@
 ﻿import logging
 import os
+import threading
 import requests
 
 logger = logging.getLogger(__name__)
+
+_NOTIF_SILENCE = threading.local()
+
+
+def set_silenciar_notificacion_telefono(phone):
+    """Silencia auto-notificaciones en el hilo actual para el teléfono que está ejecutando una orden administrativa."""
+    if phone:
+        _NOTIF_SILENCE.phone = str(phone).replace('+', '').replace('-', '').replace(' ', '')
+    else:
+        _NOTIF_SILENCE.phone = None
+
+
+def _es_telefono_silenciado(t_dest: str) -> bool:
+    sil = getattr(_NOTIF_SILENCE, 'phone', None)
+    if not sil or not t_dest:
+        return False
+    clean = str(t_dest).replace('+', '').replace('-', '').replace(' ', '')
+    return clean == sil or (len(sil) >= 8 and clean.endswith(sil[-8:]))
 
 class WhatsAppClient:
     def __init__(self):
@@ -592,6 +611,8 @@ def notificar_duena_reserva(usuario, turno):
 
     client = WhatsAppClient()
     for t_dest in obtener_telefonos_staff_alertas():
+        if _es_telefono_silenciado(t_dest):
+            continue
         if tel_user and (t_dest == str(tel_user).replace('+', '').replace('-', '').replace(' ', '') or t_dest.endswith(str(tel_user)[-8:])):
             continue
         try:
@@ -627,6 +648,8 @@ def notificar_duena_cancelacion(usuario, turno, motivo=""):
 
     client = WhatsAppClient()
     for t_dest in obtener_telefonos_staff_alertas():
+        if _es_telefono_silenciado(t_dest):
+            continue
         if tel_user and (t_dest == str(tel_user).replace('+', '').replace('-', '').replace(' ', '') or t_dest.endswith(str(tel_user)[-8:])):
             continue
         try:
@@ -668,6 +691,8 @@ def notificar_duena_reprogramacion(usuario, turno_nuevo, turno_anterior=None):
 
     client = WhatsAppClient()
     for t_dest in obtener_telefonos_staff_alertas():
+        if _es_telefono_silenciado(t_dest):
+            continue
         if tel_user and (t_dest == str(tel_user).replace('+', '').replace('-', '').replace(' ', '') or t_dest.endswith(str(tel_user)[-8:])):
             continue
         try:
@@ -772,6 +797,8 @@ def notificar_duena_plan_asignado(usuario, plan, suscripcion):
 
     client = WhatsAppClient()
     for t_dest in obtener_telefonos_staff_alertas():
+        if _es_telefono_silenciado(t_dest):
+            continue
         if tel_user and (t_dest == str(tel_user).replace('+', '').replace('-', '').replace(' ', '') or t_dest.endswith(str(tel_user)[-8:])):
             continue
         try:
@@ -842,6 +869,8 @@ def notificar_duena_recurrencias_agendadas(usuario, suscripcion, reservas):
 
     client = WhatsAppClient()
     for t_dest in obtener_telefonos_staff_alertas():
+        if _es_telefono_silenciado(t_dest):
+            continue
         if tel_user and (t_dest == str(tel_user).replace('+', '').replace('-', '').replace(' ', '') or t_dest.endswith(str(tel_user)[-8:])):
             continue
         try:

@@ -26,17 +26,16 @@ def obtener_vision_llms_disponibles():
     if gemini_key:
         try:
             from langchain_google_genai import ChatGoogleGenerativeAI
-            # gemini-1.5-flash es el modelo multimodal oficial más estable y disponible en todas las cuentas de Google
             candidatos_gemini = [
                 os.environ.get('GEMINI_VISION_MODEL', 'gemini-2.5-flash'),
+                'gemini-2.5-flash',
+                'gemini-2.5-flash-lite',
                 'gemini-2.0-flash',
-                'gemini-1.5-flash',
-                'gemini-3.8-flash',
-                'gemini-1.5-pro'
             ]
+            deprecados = {'gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-3.8-flash'}
             vistos = set()
             for mod in candidatos_gemini:
-                if mod and mod not in vistos:
+                if mod and mod not in vistos and mod not in deprecados:
                     vistos.add(mod)
                     try:
                         llms.append(ChatGoogleGenerativeAI(

@@ -101,8 +101,10 @@ def clasificar_intencion_fast(texto: str, rol: str) -> str:
 
 def router_node(state):
     """
-    Nodo de Triaje / Orquestador.
-    Evalúa el mensaje del usuario y determina a qué agente lego derivar la conversación.
+    Nodo Orquestador Planificador (Plan-and-Execute):
+    1. Intenta el Planificador IA ligero (con Fast-Path de 0 tokens para saludos y botones exactos).
+    2. Descompone pedidos compuestos en una checklist de tareas y selecciona solo las tools exactas.
+    3. Si no hay LLM disponible o falla la planificación, degrada limpiamente al clasificador heurístico.
     """
     messages = state["messages"]
     last_user_msg = ""
@@ -112,13 +114,40 @@ def router_node(state):
             break
 
     rol = state.get("rol", "PROSPECTO")
-    
-    # 1. Fast-path determinístico (<1ms)
+    alumna_activa = state.get("alumna_activa_nombre") or ""
+
+    # 1. Orquestador Planificador con IA (incluye Fast-Path de 0 tokens)
+    try:
+        from .planner import planificar_orquestacion
+        from .direccion_agent import DIRECCION_TOOLS
+        valid_duena = {t.name for t in DIRECCION_TOOLS if hasattr(t, 'name')}
+        plan = planificar_orquestacion(
+            last_user_msg=last_user_msg,
+            rol=rol,
+            messages=messages,
+            alumna_activa_nombre=alumna_activa,
+            valid_duena_names=valid_duena,
+        )
+        if plan and plan.get("target_agent"):
+            target = plan["target_agent"]
+            logger.info(
+                f"[ORQUESTADOR MULTI-AGENTE] '{last_user_msg[:45]}' -> {target} "
+                f"(Rol: {rol} | Tareas: {len(plan.get('plan_tareas', []))} | Tools: {plan.get('tools_planificadas', [])})"
+            )
+            return {
+                "target_agent": target,
+                "next_node": target,
+                "plan_resumen": plan.get("plan_resumen", ""),
+                "plan_tareas": plan.get("plan_tareas", []),
+                "tools_planificadas": plan.get("tools_planificadas", []),
+                "es_consulta_simple": plan.get("es_consulta_simple", False),
+            }
+    except Exception as ex_plan:
+        logger.warning(f"[ORQUESTADOR PLANNER ERROR] Degradando a heurística: {ex_plan}")
+
+    # 2. Respaldo heurístico determinístico si el planificador no pudo ejecutarse
     target = clasificar_intencion_fast(last_user_msg, rol)
 
-    # 1b. Memoria conversacional para la dueña (Deby)
-    # Si Deby venía conversando sobre reportes/dirección y su nuevo mensaje es un seguimiento
-    # (ej: "del mes entero", "no de una semana", "y de octubre?", "pasame el resumen")
     if rol == 'DUENA' and target == 'agente_recepcionista' and len(messages) > 1:
         mensajes_previos = messages[:-1]
         for m in reversed(mensajes_previos[-4:]):
@@ -127,39 +156,15 @@ def router_node(state):
                 if any(k in last_user_msg.lower() for k in ['mes', 'semana', 'octubre', 'noviembre', 'todo', 'entero', 'no de', 'resumen', 'dame', 'pasame']):
                     target = 'agente_direccion'
                     break
-    
-    # 2. Si es recepcionista pero el mensaje tiene contenido analizable, evaluamos con LLM para triaje inteligente
-    # (Excepto si fue clasificado como solicitud de atención humana o es un saludo puro)
-    es_humano = any(re.search(p, last_user_msg.lower()) for p in KEYWORDS_HUMANO)
-    es_saludo_puro = any(last_user_msg.lower().strip() == s for s in ['hola', 'buenas', 'buen dia', 'buen día', 'buenas tardes', 'chau', 'gracias', 'dale', 'ok'])
-    if target == 'agente_recepcionista' and not es_saludo_puro and not es_humano and len(last_user_msg.strip().split()) >= 2:
-        llm = get_llm(tools=None, max_tokens=15, temperature=0.0)
-        if llm:
-            try:
-                from langchain_core.messages import SystemMessage, HumanMessage
-                prompt_triaje = (
-                    "Sos el clasificador de intenciones de Violett Pilates. "
-                    "Respondé con UNA SOLA PALABRA entre: turnos, finanzas, direccion, recepcionista. "
-                    "Si pide disponibilidad/cancelar/reservar/horarios/días -> turnos. "
-                    "Si pide precios/pagos/alias/cbu/costo/planes -> finanzas. "
-                    "Si es la dueña consultando balance, facturación, agregar clases o gestión de alumnas -> direccion. "
-                    "Si sólo saluda o pregunta en general sobre el método -> recepcionista."
-                )
-                resp = llm.invoke([SystemMessage(content=prompt_triaje), HumanMessage(content=last_user_msg)])
-                decision = extraer_texto(resp.content).strip().lower()
-                if "turno" in decision:
-                    target = "agente_turnos"
-                elif "finanza" in decision or "precio" in decision or "pago" in decision:
-                    target = "agente_finanzas"
-                elif "direccion" in decision or "reporte" in decision:
-                    target = "agente_direccion"
-            except Exception as e:
-                logger.warning(f"Error en triaje LLM: {e}")
 
-    logger.info(f"[ORQUESTADOR MULTI-AGENTE] Mensaje: '{last_user_msg[:40]}...' -> Derivado a: {target} (Rol: {rol})")
-    print(f"[ORQUESTADOR MULTI-AGENTE] Derivado a: {target} (Rol: {rol})", flush=True)
+    logger.info(f"[ORQUESTADOR HEURISTICO] Mensaje: '{last_user_msg[:40]}...' -> Derivado a: {target} (Rol: {rol})")
+    print(f"[ORQUESTADOR HEURISTICO] Derivado a: {target} (Rol: {rol})", flush=True)
 
     return {
         "target_agent": target,
-        "next_node": target
+        "next_node": target,
+        "plan_resumen": "",
+        "plan_tareas": [],
+        "tools_planificadas": [],
+        "es_consulta_simple": False,
     }

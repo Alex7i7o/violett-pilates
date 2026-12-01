@@ -274,6 +274,134 @@ def _procesar_confirmacion_hitl_si_aplica(conversacion, mensaje_usuario: str):
     return None
 
 
+AGENTES_EXCLUIDOS_HISTORIAL = [
+    'asistente_espera_activa',
+    'fallback_error',
+    'notificacion_duena',
+    'alerta_clase_una_alumna',
+    'resumen_nocturno_duena',
+    'consulta_cancelacion_duena',
+]
+
+
+def _resolver_plan_pendiente_hitl(conversacion, mensaje_usuario: str):
+    """
+    HITL Basado en Plan de Tareas (Fase 3):
+    Si la conversación tiene un `plan_pendiente` esperando desambiguación de 1 o más alumnas,
+    resuelve las candidatas elegidas por Deby y devuelve un contexto enriquecido para que el
+    Orquestador Plan-and-Execute complete TODAS las tareas pendientes (en vez de olvidar el plan).
+    Retorna: (respuesta_inmediata_o_None, mensaje_enriquecido_o_None)
+    """
+    if not conversacion or getattr(conversacion, 'rol_detectado', '') != 'DUENA':
+        return None, None
+
+    metadata = getattr(conversacion, 'metadata', None) or {}
+    plan_pend = metadata.get('plan_pendiente')
+    if not plan_pend or not isinstance(plan_pend, dict):
+        return None, None
+
+    msg_low = mensaje_usuario.lower().strip()
+    candidatos = plan_pend.get('candidatos', [])
+
+    # Cancelación explícita del plan
+    es_cancelacion = (
+        msg_low in ['no', 'no no', 'nop', 'cancelar', 'cancelá', 'ninguna', 'ninguno', 'otra']
+        or any(k in msg_low for k in ['cancelar todo', 'ninguna de esas', 'ninguno de esos'])
+    )
+    if es_cancelacion:
+        conversacion.metadata.pop('plan_pendiente', None)
+        conversacion.metadata.pop('accion_pendiente', None)
+        conversacion.save(update_fields=['metadata'])
+        return (
+            "Entendido Deby ✦. Cancelé el plan pendiente. Si querés pasame el nombre completo o teléfono para retomarlo.",
+            "agente_direccion",
+            [],
+        ), None
+
+    elegidas = []
+
+    # 0. ¿Indicó que es manual / sin app?
+    es_manual = any(k in msg_low for k in ['es manual', 'anotala manual', 'anotalo manual', 'manual', 'sin app', 'no tiene app'])
+
+    # 1. Números elegidos ('1', 'la 1 y la 3', '3')
+    nums = re.findall(r'\b(?:la\s+|el\s+|opci[oó]n\s+)?([1-6])\b', msg_low)
+    for n_str in nums:
+        idx = int(n_str) - 1
+        if 0 <= idx < len(candidatos):
+            nom = candidatos[idx].get('nombre', '')
+            if nom and nom not in elegidas:
+                elegidas.append(nom)
+
+    # 2. Coincidencia por nombre o apellido
+    if not elegidas and candidatos:
+        from ..tools.gestion_tools import normalizar_texto_fonetico
+        palabras_msg = [p for p in normalizar_texto_fonetico(msg_low).split() if len(p) >= 3]
+        for c_data in candidatos:
+            nom_orig = c_data.get('nombre', '')
+            nom_norm = normalizar_texto_fonetico(nom_orig)
+            if any(p in nom_norm for p in palabras_msg):
+                if nom_orig and nom_orig not in elegidas:
+                    elegidas.append(nom_orig)
+
+    # 3. Confirmación simple si había 1 candidata
+    if not elegidas and len(candidatos) == 1 and any(k in msg_low for k in ['si', 'sí', 'dale', 'esa', 'correcto', 'exacto']):
+        elegidas.append(candidatos[0].get('nombre', ''))
+
+    # Limpiamos el plan pendiente en cualquier caso (si no coincide, Deby cambió de tema)
+    conversacion.metadata.pop('plan_pendiente', None)
+    conversacion.metadata.pop('accion_pendiente', None)
+    conversacion.save(update_fields=['metadata'])
+
+    if not elegidas and not es_manual:
+        return None, None
+
+    objetivo = plan_pend.get('resumen_objetivo', '')
+    msg_orig = plan_pend.get('mensaje_original', '')
+    tareas = plan_pend.get('tareas', [])
+    tareas_resumen = "; ".join(
+        f"{t.get('paso', i)}. {t.get('tool', '')}: {t.get('descripcion', '')}"
+        for i, t in enumerate(tareas, start=1)
+    )
+    resolucion_txt = ", ".join(elegidas) if elegidas else "alumna manual (es_manual=True)"
+
+    mensaje_enriquecido = (
+        f"[CONTINUACIÓN DE PLAN PENDIENTE]\n"
+        f"- Pedido original de Deby: {msg_orig}\n"
+        f"- Objetivo completo: {objetivo}\n"
+        f"- Tareas planificadas: {tareas_resumen}\n"
+        f"- Respuesta de desambiguación de Deby: '{mensaje_usuario}' -> Alumna(s) confirmada(s): {resolucion_txt}\n"
+        f"INSTRUCCIÓN: Ejecutá AHORA todas las tareas del plan original con las alumnas confirmadas (no devuelvas solo la ficha si el objetivo era activar plan, sumar créditos o agendar)."
+    )
+    return None, mensaje_enriquecido
+
+
+def _guardar_plan_pendiente_si_corresponde(conversacion, texto_respuesta: str, mensaje_original: str, plan_resumen: str, plan_tareas: list):
+    """Guarda el plan completo si alguna tool pidió desambiguar candidatas."""
+    if not conversacion or getattr(conversacion, 'rol_detectado', '') != 'DUENA':
+        return False
+    if "encontré estas posibles coincidencias" in texto_respuesta.lower() or "te referías a alguna" in texto_respuesta.lower():
+        from ..tools.gestion_tools import get_ultimas_coincidencias_alumnas
+        cands = get_ultimas_coincidencias_alumnas()
+        if cands and (len(plan_tareas or []) > 1 or plan_resumen):
+            conversacion.metadata['plan_pendiente'] = {
+                'mensaje_original': mensaje_original,
+                'resumen_objetivo': plan_resumen,
+                'tareas': plan_tareas or [],
+                'candidatos': [
+                    {
+                        'id': str(u.id),
+                        'nombre': f"{u.nombre} {u.apellido}".strip(),
+                        'telefono': getattr(u, 'telefono', ''),
+                    }
+                    for u in cands
+                ],
+            }
+            conversacion.metadata.pop('accion_pendiente', None)
+            conversacion.save(update_fields=['metadata'])
+            return True
+    return False
+
+
 def _guardar_hitl_si_corresponde(conversacion, texto_respuesta: str, tipo_accion: str, params: dict):
     """Si la respuesta le ofrece opciones de candidatas a Deby, guarda la acción pendiente para el próximo turno"""
     if not conversacion or getattr(conversacion, 'rol_detectado', '') != 'DUENA':
@@ -293,15 +421,22 @@ def _guardar_hitl_si_corresponde(conversacion, texto_respuesta: str, tipo_accion
 def ejecutar_grafo_asistente(conversacion, mensaje_usuario: str, ack_enviado: bool = False) -> Tuple[str, str, List[str]]:
     set_conversacion_activa(conversacion)
     """
-    Ejecuta el ciclo de atención multi-agente con arquitectura de legos orquestada por LangGraph.
+    Ejecuta el ciclo de atención multi-agente con arquitectura Plan-and-Execute orquestada por LangGraph.
     Retorna: (texto_respuesta, agente_responsable, tools_ejecutadas)
     """
-    # 0. Interceptar Human-in-the-loop si hay una selección de alumna pendiente
-    res_hitl = _procesar_confirmacion_hitl_si_aplica(conversacion, mensaje_usuario)
-    if res_hitl:
-        return res_hitl
+    # 0a. HITL Basado en Plan de Tareas (prioridad sobre HITL de acción única)
+    res_plan_hitl, msg_enriquecido = _resolver_plan_pendiente_hitl(conversacion, mensaje_usuario)
+    if res_plan_hitl:
+        return res_plan_hitl
+    if msg_enriquecido:
+        mensaje_usuario = msg_enriquecido
+    else:
+        # 0b. HITL clásico para acciones atómicas simples
+        res_hitl = _procesar_confirmacion_hitl_si_aplica(conversacion, mensaje_usuario)
+        if res_hitl:
+            return res_hitl
 
-    gemini_key = os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY')
+    gemini_key = os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY') or os.environ.get('GOOGLE_GENAI_API_KEY')
     anthropic_key = os.environ.get('ANTHROPIC_API_KEY')
     openai_key = os.environ.get('OPENAI_API_KEY')
     groq_key = os.environ.get('GROQ_API_KEY')
@@ -327,27 +462,30 @@ def ejecutar_grafo_asistente(conversacion, mensaje_usuario: str, ack_enviado: bo
             nombre_user = full_name.split()[0] if full_name else ""
             usuario_id = str(u_auto.id)
 
-    # 1. Modo Simulación si no hay API Key configurada
+    # 1. Modo Simulación únicamente si NO hay ninguna API Key configurada
     if not gemini_key and not anthropic_key and not openai_key and not groq_key:
-        logger.info("[ASISTENTE SIMULADOR] Ninguna API Key configurada (GEMINI, GROQ, OPENAI, ANTHROPIC). Ejecutando respuesta conversacional inteligente basada en reglas.")
+        logger.info("[ASISTENTE SIMULADOR] Ninguna API Key configurada (GEMINI, GROQ, OPENAI, ANTHROPIC). Ejecutando respuesta conversacional basada en reglas.")
         return _ejecutar_modo_simulacion(conversacion, mensaje_usuario, usuario_id, nombre_user)
 
-    # 2. Modo Orquestador Multi-Agente con LangGraph
+    # 2. Modo Orquestador Multi-Agente Plan-and-Execute con LangGraph
+    from plugins.comunicaciones.backend.whatsapp_service import set_silenciar_notificacion_telefono
+    if conversacion.rol_detectado == 'DUENA':
+        set_silenciar_notificacion_telefono(conversacion.telefono)
+
     try:
-        # Cargar historial previo optimizado (últimos 6 mensajes para ahorrar 60% de tokens de entrada)
-        mensajes_db = list(conversacion.mensajes.order_by('-created_at')[1:7])
+        # Cargar historial LIMPIO desde BD (excluye alertas automáticas, resúmenes y notificaciones que contaminaban la memoria)
+        mensajes_db = list(
+            conversacion.mensajes.exclude(agente_responsable__in=AGENTES_EXCLUIDOS_HISTORIAL)
+            .order_by('-created_at')[1:7]
+        )
         historial_langchain = []
         for m in reversed(mensajes_db):
-            # Los avisos de espera, errores técnicos y llamadas a tools crudas no aportan contexto
-            if m.agente_responsable in ('asistente_espera_activa', 'fallback_error', 'notificacion_duena'):
-                continue
             if any(bad in getattr(m, 'texto', '') for bad in ['call:default_api:', 'default_api:']):
                 continue
             if m.direccion == 'ENTRANTE':
                 txt = m.texto.replace("🎤 [Audio]: ", "").strip()
                 nuevo = HumanMessage(content=txt)
             else:
-                # Comprimir respuestas históricas extensas para no re-enviar tablas gigantes en cada turno
                 txt_resp = m.texto.strip()
                 if len(txt_resp) > 400:
                     txt_resp = txt_resp[:400] + "... [resumido]"
@@ -371,6 +509,9 @@ def ejecutar_grafo_asistente(conversacion, mensaje_usuario: str, ack_enviado: bo
         else:
             current_messages = historial_langchain + [HumanMessage(content=mensaje_usuario)]
 
+        alumna_activa_obj = get_ultima_alumna_activa()
+        alumna_activa_nom = f"{alumna_activa_obj.nombre} {alumna_activa_obj.apellido}".strip() if alumna_activa_obj else ""
+
         app = get_compiled_graph()
 
         initial_state: AgentState = {
@@ -380,9 +521,15 @@ def ejecutar_grafo_asistente(conversacion, mensaje_usuario: str, ack_enviado: bo
             "rol": conversacion.rol_detectado,
             "usuario_id": usuario_id,
             "nombre_usuario": nombre_user,
+            "alumna_activa_nombre": alumna_activa_nom,
             "target_agent": None,
             "next_node": "router",
             "agente_responsable": "asistente_recepcionista",
+            "plan_resumen": "",
+            "plan_tareas": [],
+            "tools_planificadas": [],
+            "es_consulta_simple": False,
+            "respuesta_directa": False,
             "tools_usadas": [],
             "esperando_humano": False,
             "ack_enviado": ack_enviado
@@ -392,14 +539,16 @@ def ejecutar_grafo_asistente(conversacion, mensaje_usuario: str, ack_enviado: bo
         final_output = app.invoke(initial_state)
         duracion = time.time() - t_inicio
 
-        # Extraer respuesta final y tools ejecutadas
+        # Extraer respuesta final, plan y tools ejecutadas
         tools_usadas = []
         respuesta_final = ""
         agente_responsable = (
-            final_output.get("agente_responsable") or 
-            final_output.get("target_agent") or 
+            final_output.get("agente_responsable") or
+            final_output.get("target_agent") or
             "asistente_recepcionista"
         )
+        plan_resumen = final_output.get("plan_resumen") or ""
+        plan_tareas = final_output.get("plan_tareas") or []
 
         for m in final_output.get("messages", []):
             if isinstance(m, ToolMessage):
@@ -410,27 +559,20 @@ def ejecutar_grafo_asistente(conversacion, mensaje_usuario: str, ack_enviado: bo
                     respuesta_final = texto
 
         if not respuesta_final.strip():
-            # El modelo no devolvió texto (respuesta vacía/bloqueada): usamos el simulador para no dejar a la persona sin respuesta
-            logger.warning("[ASISTENTE] El LLM devolvió una respuesta vacía. Usando respuesta de respaldo.")
+            logger.warning("[ASISTENTE] El LLM devolvió una respuesta vacía.")
+            if conversacion.rol_detectado == 'DUENA':
+                return (
+                    "✦ Deby, no pude completar esa respuesta en este intento. ¿Me repetís la indicación en un mensaje breve así la ejecuto ahora mismo?",
+                    "agente_direccion",
+                    tools_usadas,
+                )
             return _ejecutar_modo_simulacion(conversacion, mensaje_usuario, usuario_id, nombre_user)
 
-        # Blindaje anti-alucinación: Si el LLM emitió código o pseudollamadas crudas (glitch de Gemini 'call:default_api:...')
+        # Blindaje anti-alucinación: Si el LLM emitió pseudollamadas crudas
         if any(bad in respuesta_final for bad in ['call:default_api:', 'default_api:']):
-            logger.warning(f"[ASISTENTE] Interceptada llamada a tool cruda en texto plano: '{respuesta_final[:80]}'. Ejecutando recuperación...")
-            if conversacion.rol_detectado == 'DUENA' and any(k in mensaje_usuario.lower() for k in ['cancel', 'baja', 'sacar', 'borrar']):
-                try:
-                    from ..tools.gestion_tools import cancelar_o_eliminar_clase_agenda_duena
-                    resp_recup = cancelar_o_eliminar_clase_agenda_duena(
-                        fecha_str=mensaje_usuario,
-                        hora_str=mensaje_usuario,
-                        motivo="Cancelación solicitada por Deby",
-                        cancelar_futuras_recurrentes=False
-                    )
-                    respuesta_final = resp_recup
-                    tools_usadas.append('cancelar_o_eliminar_clase_agenda_duena')
-                except Exception as ex_c:
-                    logger.warning(f"[ASISTENTE RECUPERACION ERROR] {ex_c}")
-                    respuesta_final = "✦ ¡Recibido Deby! Ya gestiono la cancelación del turno en la agenda ✨."
+            logger.warning(f"[ASISTENTE] Interceptada llamada a tool cruda en texto plano: '{respuesta_final[:80]}'.")
+            if conversacion.rol_detectado == 'DUENA':
+                respuesta_final = "✦ Deby, hubo un fallo momentáneo al interpretar las herramientas para ese pedido. Reenviame el mensaje en unos segundos así lo proceso correctamente."
             else:
                 sim_res, _, _ = _ejecutar_modo_simulacion(conversacion, mensaje_usuario, usuario_id, nombre_user)
                 respuesta_final = sim_res
@@ -442,47 +584,56 @@ def ejecutar_grafo_asistente(conversacion, mensaje_usuario: str, ack_enviado: bo
             pass
 
         if "encontré estas posibles coincidencias" in respuesta_final.lower() or "te referías a alguna" in respuesta_final.lower():
-            tipo_act = 'agendar'
-            params_act = {}
-            if 'cancelar_reserva_alumna_duena' in tools_usadas:
-                tipo_act = 'cancelar'
-            elif 'renovar_o_asignar_plan_alumna' in tools_usadas:
-                tipo_act = 'renovar_plan'
-            elif 'ajustar_creditos_alumna_duena' in tools_usadas:
-                tipo_act = 'ajustar_creditos'
-                m_cant = re.search(r'(\d+)\s*(?:cr[eé]ditos?|clases?)', mensaje_usuario.lower())
-                params_act['cantidad_creditos'] = int(m_cant.group(1)) if m_cant else 1
-                if any(k in mensaje_usuario.lower() for k in ['rest', 'descont', 'menos']):
-                    params_act['cantidad_creditos'] = -abs(params_act['cantidad_creditos'])
-            elif 'consultar_alumna_detalle' in tools_usadas:
-                tipo_act = 'consultar_ficha'
-            elif 'crear_clase_y_agendar_alumna_duena' in tools_usadas:
-                tipo_act = 'crear_clase_y_agendar'
-            elif 'consultar_esquema_fijo_alumna' in tools_usadas:
-                tipo_act = 'consultar_esquema'
-            elif 'asignar_horario_fijo_alumna' in tools_usadas:
-                tipo_act = 'asignar_horario_fijo'
-            elif 'dar_baja_horario_fijo_alumna' in tools_usadas:
-                tipo_act = 'dar_baja_horario_fijo'
-            elif 'dar_baja_plan_alumna_duena' in tools_usadas:
-                tipo_act = 'dar_baja_plan'
-            elif 'enviar_mensaje_whatsapp_alumna_duena' in tools_usadas:
-                tipo_act = 'enviar_mensaje'
-                params_act['mensaje'] = mensaje_usuario
-            elif 'agregar_horario_esquema_semanal_duena' in tools_usadas:
-                tipo_act = 'agregar_esquema'
-            _guardar_hitl_si_corresponde(conversacion, respuesta_final, tipo_act, params_act)
+            # Prioridad: guardar el PLAN completo para no perder tareas ni alumnas
+            guardado_plan = _guardar_plan_pendiente_si_corresponde(
+                conversacion=conversacion,
+                texto_respuesta=respuesta_final,
+                mensaje_original=mensaje_usuario,
+                plan_resumen=plan_resumen,
+                plan_tareas=plan_tareas,
+            )
+            if not guardado_plan:
+                tipo_act = 'agendar'
+                params_act = {}
+                if 'cancelar_reserva_alumna_duena' in tools_usadas:
+                    tipo_act = 'cancelar'
+                elif 'renovar_o_asignar_plan_alumna' in tools_usadas:
+                    tipo_act = 'renovar_plan'
+                elif 'ajustar_creditos_alumna_duena' in tools_usadas:
+                    tipo_act = 'ajustar_creditos'
+                    m_cant = re.search(r'(\d+)\s*(?:cr[eé]ditos?|clases?)', mensaje_usuario.lower())
+                    params_act['cantidad_creditos'] = int(m_cant.group(1)) if m_cant else 1
+                    if any(k in mensaje_usuario.lower() for k in ['rest', 'descont', 'menos']):
+                        params_act['cantidad_creditos'] = -abs(params_act['cantidad_creditos'])
+                elif 'consultar_alumna_detalle' in tools_usadas:
+                    tipo_act = 'consultar_ficha'
+                elif 'crear_clase_y_agendar_alumna_duena' in tools_usadas:
+                    tipo_act = 'crear_clase_y_agendar'
+                elif 'consultar_esquema_fijo_alumna' in tools_usadas:
+                    tipo_act = 'consultar_esquema'
+                elif 'asignar_horario_fijo_alumna' in tools_usadas:
+                    tipo_act = 'asignar_horario_fijo'
+                elif 'dar_baja_horario_fijo_alumna' in tools_usadas:
+                    tipo_act = 'dar_baja_horario_fijo'
+                elif 'dar_baja_plan_alumna_duena' in tools_usadas:
+                    tipo_act = 'dar_baja_plan'
+                elif 'enviar_mensaje_whatsapp_alumna_duena' in tools_usadas:
+                    tipo_act = 'enviar_mensaje'
+                    params_act['mensaje'] = mensaje_usuario
+                elif 'agregar_horario_esquema_semanal_duena' in tools_usadas:
+                    tipo_act = 'agregar_esquema'
+                _guardar_hitl_si_corresponde(conversacion, respuesta_final, tipo_act, params_act)
 
-        print(f"[ASISTENTE TIMING] Multi-Agente completado en {duracion:.2f}s | Agente: {agente_responsable} | Tools: {tools_usadas}", flush=True)
-        logger.info(f"[ASISTENTE TIMING] Multi-Agente completado en {duracion:.2f}s | Agente: {agente_responsable} | Tools: {tools_usadas}")
+        print(f"[ASISTENTE TIMING] Plan-and-Execute completado en {duracion:.2f}s | Agente: {agente_responsable} | Tareas: {len(plan_tareas)} | Tools: {tools_usadas}", flush=True)
+        logger.info(f"[ASISTENTE TIMING] Plan-and-Execute completado en {duracion:.2f}s | Agente: {agente_responsable} | Tareas: {len(plan_tareas)} | Tools: {tools_usadas}")
 
         return respuesta_final, agente_responsable, tools_usadas
 
     except Exception as e:
         import traceback
-        print(f"[ASISTENTE MULTI-AGENTE ERROR CRITICO] Fallback a simulador por error: {e}", flush=True)
+        print(f"[ASISTENTE MULTI-AGENTE ERROR CRITICO] Error en LangGraph: {e}", flush=True)
         traceback.print_exc()
-        logger.error(f"[ASISTENTE MULTI-AGENTE ERROR] Fallback a simulador conversacional por error: {e}", exc_info=True)
+        logger.error(f"[ASISTENTE MULTI-AGENTE ERROR] Excepción en LangGraph: {e}", exc_info=True)
         try:
             from ..services.debugger_service import registrar_y_diagnosticar_error
             registrar_y_diagnosticar_error(
@@ -493,7 +644,17 @@ def ejecutar_grafo_asistente(conversacion, mensaje_usuario: str, ack_enviado: bo
             )
         except Exception:
             pass
+        # Para la Dueña jamás degradamos a regex ciegos que pueden confundir fechas con horas (ej: 01/12 -> 13:00)
+        if conversacion.rol_detectado == 'DUENA':
+            return (
+                "✦ Deby, tuve un corte momentáneo con el motor de IA y preferí no adivinar tu orden para evitar errores en la agenda.\n\n"
+                "Por favor reenviame el mensaje en unos segundos (ya quedó registrado en la Bitácora Centinela) ✨.",
+                "agente_direccion",
+                [],
+            )
         return _ejecutar_modo_simulacion(conversacion, mensaje_usuario, usuario_id, nombre_user)
+    finally:
+        set_silenciar_notificacion_telefono(None)
 
 
 def _ejecutar_modo_simulacion(conversacion, mensaje_usuario: str, usuario_id: str, nombre_user: str) -> Tuple[str, str, List[str]]:
@@ -936,9 +1097,9 @@ def _procesar_simulacion_interna(conversacion, mensaje_usuario: str, usuario_id:
 
         # 0. Renovación o asignación de plan a una alumna
         es_orden_plan = (
-            any(k in msg_low for k in ['renov', 'cargale', 'asignale', 'arrancó un plan', 'arranco un plan', 'abonó hoy', 'abono hoy', 'pagó hoy', 'pago hoy', 'plan nuevo', 'ya abonó', 'ya abono']) or
-            bool(re.search(r'\b(?:agr[eé]g|s[uú]m|c[aá]rg|as[ií]gn|p[oó]n|r[eé]n[oó]v)\w*\s+(?:un\s+plan|el\s+plan|plan)', msg_low)) or
-            ('plan' in msg_low and any(k in msg_low for k in ['agreg', 'agrég', 'sum', 'carg', 'cárg', 'asign', 'asígn', 'pon', 'pón', 'renov', 'ponele', 'ponerle', 'agregale', 'agrégale', 'agregarle', 'sumale', 'sumarle']))
+            any(k in msg_low for k in ['renov', 'cargale', 'asignale', 'activarle', 'activale', 'arrancó un plan', 'arranco un plan', 'abonó hoy', 'abono hoy', 'pagó hoy', 'pago hoy', 'plan nuevo', 'ya abonó', 'ya abono']) or
+            bool(re.search(r'\b(?:agr[eé]g|s[uú]m|c[aá]rg|as[ií]gn|p[oó]n|r[eé]n[oó]v|activ)\w*\s+(?:un\s+plan|el\s+plan|plan)', msg_low)) or
+            ('plan' in msg_low and any(k in msg_low for k in ['agreg', 'agrég', 'sum', 'carg', 'cárg', 'asign', 'asígn', 'pon', 'pón', 'renov', 'activ', 'ponele', 'ponerle', 'agregale', 'agrégale', 'agregarle', 'sumale', 'sumarle']))
         )
         if es_orden_plan:
             m_clases = re.search(r'\b(1|4|8|12|16)\s*clases?', msg_low)
@@ -1089,13 +1250,18 @@ def _procesar_simulacion_interna(conversacion, mensaje_usuario: str, usuario_id:
             if not nom_clean:
                 nom_clean = nom
 
-            hora_match = re.search(r'(\d{1,2}(?:[:;.][0-5]\d)?(?:\s*hs)?)', msg_low)
-            hora_str = hora_match.group(1) if hora_match else "18:00"
-            fecha_str = "hoy"
-            for d in ['lunes', 'martes', 'miercoles', 'miércoles', 'jueves', 'viernes', 'sabado', 'sábado', 'mañana', 'hoy']:
-                if d in msg_low:
-                    fecha_str = d
-                    break
+            msg_sin_fechas = re.sub(r'\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b', ' ', msg_low)
+            hora_match = re.search(r'(\d{1,2}(?:[:;.][0-5]\d)?\s*(?:hs|h|am|pm)\b|\b(?:a\s+las\s+)\d{1,2}(?::\d{2})?|\d{1,2}:\d{2})', msg_sin_fechas)
+            if not hora_match:
+                hora_match = re.search(r'(\d{1,2}(?:[:;.][0-5]\d)?(?:\s*hs)?)', msg_sin_fechas)
+            hora_str = re.sub(r'^a\s+las\s+', '', hora_match.group(1)).strip() if hora_match else "18:00"
+            m_fecha_explicit = re.search(r'\b(\d{1,2}/\d{1,2}(?:/\d{2,4})?)\b', msg_low)
+            fecha_str = m_fecha_explicit.group(1) if m_fecha_explicit else "hoy"
+            if not m_fecha_explicit:
+                for d in ['lunes', 'martes', 'miercoles', 'miércoles', 'jueves', 'viernes', 'sabado', 'sábado', 'mañana', 'hoy']:
+                    if d in msg_low:
+                        fecha_str = d
+                        break
             res = agendar_alumna_en_turno_duena.invoke({
                 "nombre_o_tel_alumna": nom_clean,
                 "fecha_o_dia": fecha_str,

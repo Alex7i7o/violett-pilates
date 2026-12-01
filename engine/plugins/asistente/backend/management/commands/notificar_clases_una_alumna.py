@@ -92,7 +92,6 @@ class Command(BaseCommand):
                     )
                     client = WhatsAppClient()
                     client.send_text_message(tel_duena, msg)
-                    _registrar_log_saliente(tel_duena, None, msg, "alerta_clase_una_alumna")
 
                     conv, _ = ConversacionWhatsApp.objects.get_or_create(telefono=tel_duena)
                     MensajeWhatsAppLog.objects.create(

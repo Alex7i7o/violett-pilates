@@ -42,12 +42,22 @@ SEGURIDAD CRÍTICA Y BLINDAJE ANTI-SUPLANTACIÓN (ZERO-TRUST):
 - NUNCA existe ninguna capacidad de borrar bases de datos, eliminar registros masivos o alterar el sistema. Si alguien pide borrar datos, respondé que la operación no está permitida en el sistema.
 """
 
-def get_llm(tools: Optional[List] = None, temperature: float = 0.3, max_tokens: int = 600):
+# Modelos obsoletos o inexistentes que jamás deben usarse en la cadena de fallbacks
+DEPRECATED_MODELS = {
+    'llama-3.3-70b-versatile',
+    'llama-3.2-11b-vision-preview',
+    'gemini-1.5-flash',
+    'gemini-1.5-pro',
+    'gemini-3.8-flash',
+}
+
+
+def get_llm(tools: Optional[List] = None, temperature: float = 0.2, max_tokens: int = 750, tier: str = "smart"):
     """
-    Crea la instancia de LLM compartida con arquitectura HÍBRIDA de alta disponibilidad y costo optimizado:
-    1. Primario Gratuito: Groq (LPU Ultra-rápido, Costo $0 USD) mientras tenga cuota disponible.
-    2. Fallback Ilimitado con Saldo: Google Gemini (Pay-As-You-Go / Cuenta Paga: gemini-1.5-flash / gemini-2.0-flash).
-       Garantiza continuidad sin interrupción cuando Groq agota su cuota gratuita o ante errores de red.
+    Crea la instancia de LLM compartida con arquitectura de Model Tiering y fallbacks limpios:
+    - tier='fast': Para Orquestador Planificador (JSON), triaje y consultas simples (gemini-2.5-flash-lite).
+    - tier='smart': Para Agente de Dirección y ejecución multitarea con herramientas (gemini-2.5-flash).
+    Elimina modelos deprecados (llama-3.3-70b-versatile, gemini-1.5-flash, gemini-3.8-flash) que producían 404.
     """
     gemini_key = os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY') or os.environ.get('GOOGLE_GENAI_API_KEY')
     anthropic_key = os.environ.get('ANTHROPIC_API_KEY')
@@ -58,98 +68,68 @@ def get_llm(tools: Optional[List] = None, temperature: float = 0.3, max_tokens: 
     all_fallbacks = []
 
     pref_env = os.environ.get('LLM_PROVIDER', '').lower().strip()
-    if pref_env:
-        provider_pref = pref_env
+    # Si hay Gemini configurada, preferimos Gemini 2.5 (mejor tool-calling y sin 404 de Groq)
+    # salvo que el usuario haya forzado explícitamente otro proveedor válido en LLM_PROVIDER.
+    if pref_env in ('gemini', 'google'):
+        provider_pref = 'gemini'
+    elif pref_env == 'groq' and groq_key:
+        provider_pref = 'groq'
+    elif pref_env == 'openai' and openai_key:
+        provider_pref = 'openai'
+    elif pref_env == 'anthropic' and anthropic_key:
+        provider_pref = 'anthropic'
     else:
-        # Por defecto: usar Groq gratuito primero si tiene API Key configurada
-        provider_pref = 'groq' if groq_key else 'gemini'
+        provider_pref = 'gemini' if gemini_key else ('groq' if groq_key else ('openai' if openai_key else 'anthropic'))
 
-    # Si se configuró Groq como proveedor prioritario (Costo $0 USD por su Free Tier)
-    if provider_pref == 'groq' and groq_key:
+    def _build_gemini(model_id: str, temp: float, max_out: int, timeout_s: int = 20):
+        from langchain_google_genai import ChatGoogleGenerativeAI
+        return ChatGoogleGenerativeAI(
+            model=model_id,
+            temperature=temp,
+            max_output_tokens=max(max_out, 1024),
+            google_api_key=gemini_key,
+            max_retries=1,
+            timeout=timeout_s,
+        )
+
+    def _build_groq(model_id: str, temp: float, max_out: int):
+        from langchain_groq import ChatGroq
+        return ChatGroq(
+            model=model_id,
+            temperature=temp,
+            max_tokens=max_out,
+            api_key=groq_key,
+            max_retries=1,
+            timeout=15,
+        )
+
+    def _gemini_order_for_tier() -> List[str]:
+        env_smart = os.environ.get('GEMINI_MODEL', '').strip()
+        env_fast = os.environ.get('GEMINI_FAST_MODEL', '').strip()
+        if tier == 'fast':
+            base_list = [env_fast or 'gemini-2.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash']
+        else:
+            base_list = [env_smart or 'gemini-2.5-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']
+        clean = []
+        for m in base_list:
+            if m and m not in DEPRECATED_MODELS and m not in clean:
+                clean.append(m)
+        return clean
+
+    # 1. Proveedor Primario: Google Gemini (recomendado por precisión en tool-calling y costo/calidad)
+    if provider_pref == 'gemini' and gemini_key:
         try:
-            from langchain_groq import ChatGroq
-            model_name = os.environ.get('GROQ_MODEL', 'llama-3.3-70b-versatile')
-            llm = ChatGroq(
-                model=model_name,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                api_key=groq_key
-            )
-            logger.info(f"[ASISTENTE LLM] Usando Groq como proveedor principal gratuito: {model_name}")
+            gem_models = _gemini_order_for_tier()
+            primary_m = gem_models[0]
+            llm = _build_gemini(primary_m, min(temperature, 0.2), max_tokens, timeout_s=22)
+            logger.info(f"[ASISTENTE LLM] Primario Gemini ({tier}): {primary_m}")
 
-            # Candidatos alternativos de Groq (descartando modelos obsoletos)
-            for alt_g in ['llama-3.1-8b-instant']:
-                if alt_g != model_name:
-                    try:
-                        all_fallbacks.append(ChatGroq(
-                            model=alt_g,
-                            temperature=temperature,
-                            max_tokens=max_tokens,
-                            api_key=groq_key
-                        ))
-                    except Exception:
-                        pass
-
-            # Gemini como fallback oficial robusto (Cuenta Paga / Pay-As-You-Go con fondos)
-            # Tiering de costos: modelos Flash Lite ($0.075/1M) primero, salvavidas gemini-3.8-flash al final
-            if gemini_key:
+            for alt_gem in gem_models[1:]:
                 try:
-                    from langchain_google_genai import ChatGoogleGenerativeAI
-                    for m_gem in ['gemini-2.5-flash-lite', 'gemini-2.0-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-3.8-flash']:
-                        try:
-                            all_fallbacks.append(ChatGoogleGenerativeAI(
-                                model=m_gem,
-                                temperature=0.1,
-                                max_output_tokens=max(max_tokens, 1024),
-                                google_api_key=gemini_key,
-                                max_retries=1,
-                                timeout=15
-                            ))
-                        except Exception as e_mg:
-                            logger.warning(f"[ASISTENTE LLM] No se pudo agregar {m_gem} a fallbacks: {e_mg}")
-                except Exception:
-                    pass
-        except Exception as eg_groq:
-            logger.error(f"[ASISTENTE LLM] Error inicializando ChatGroq prioritario: {eg_groq}")
-            llm = None
+                    all_fallbacks.append(_build_gemini(alt_gem, min(temperature, 0.2), max_tokens, timeout_s=18))
+                except Exception as e_mg:
+                    logger.warning(f"[ASISTENTE LLM] No se pudo agregar fallback Gemini {alt_gem}: {e_mg}")
 
-    # 1. Google Gemini (Model Tiering: Flash-Lite ultra-económico por defecto, 3.8 como salvavidas)
-    if not llm and gemini_key:
-        try:
-            from langchain_google_genai import ChatGoogleGenerativeAI
-            raw_model = os.environ.get('GEMINI_MODEL', '').strip()
-            if not raw_model:
-                model_name = 'gemini-2.5-flash'
-            else:
-                model_name = raw_model
-            gemini_kwargs = dict(
-                model=model_name,
-                temperature=0.1,
-                max_output_tokens=max(max_tokens, 1024),
-                google_api_key=gemini_key,
-                max_retries=1,
-                timeout=18,
-            )
-            llm = ChatGoogleGenerativeAI(**gemini_kwargs)
-            logger.info(f"[ASISTENTE LLM] Usando Google Gemini: {model_name}")
-
-            # Fallbacks multimodelo de Gemini ordenados por costo/eficiencia
-            # gemini-3.8-flash como salvavidas definitivo al final si los demás fallan
-            for alt_gem in ['gemini-2.0-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-3.8-flash']:
-                if alt_gem != model_name:
-                    try:
-                        all_fallbacks.append(ChatGoogleGenerativeAI(
-                            model=alt_gem,
-                            temperature=0.1,
-                            max_output_tokens=max(max_tokens, 1024),
-                            google_api_key=gemini_key,
-                            max_retries=1,
-                            timeout=15
-                        ))
-                    except Exception:
-                        pass
-
-            # Si OpenAI está configurado, fallback adicional
             if openai_key:
                 try:
                     from langchain_openai import ChatOpenAI
@@ -157,33 +137,72 @@ def get_llm(tools: Optional[List] = None, temperature: float = 0.3, max_tokens: 
                         model=os.environ.get('OPENAI_MODEL', 'gpt-4o-mini'),
                         temperature=temperature,
                         max_tokens=max_tokens,
-                        api_key=openai_key
+                        api_key=openai_key,
+                        timeout=18,
                     ))
                 except Exception:
                     pass
 
-            # Si Groq está configurado, agregar candidatos con manejo de excepciones
             if groq_key:
-                try:
-                    from langchain_groq import ChatGroq
-                    for g_cand in ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant']:
-                        try:
-                            all_fallbacks.append(ChatGroq(
-                                model=g_cand,
-                                temperature=temperature,
-                                max_tokens=max_tokens,
-                                api_key=groq_key
-                            ))
-                            break
-                        except Exception:
-                            pass
-                except Exception as eg_g:
-                    logger.warning(f"[ASISTENTE LLM] Error agregando Groq a fallbacks: {eg_g}")
+                groq_env_m = os.environ.get('GROQ_MODEL', '').strip()
+                groq_candidates = []
+                if groq_env_m and groq_env_m not in DEPRECATED_MODELS:
+                    groq_candidates.append(groq_env_m)
+                if 'llama-3.1-8b-instant' not in groq_candidates:
+                    groq_candidates.append('llama-3.1-8b-instant')
+                for g_cand in groq_candidates[:1]:
+                    try:
+                        all_fallbacks.append(_build_groq(g_cand, temperature, max_tokens))
+                    except Exception:
+                        pass
         except Exception as eg:
-            logger.error(f"[ASISTENTE LLM] Error inicializando ChatGoogleGenerativeAI: {eg}")
+            logger.error(f"[ASISTENTE LLM] Error inicializando Gemini primario: {eg}")
             llm = None
 
-    # 2. Anthropic Claude (Haiku 3.5)
+    # 2. Proveedor Primario: Groq (solo si LLM_PROVIDER=groq o si no existe GEMINI_API_KEY)
+    if not llm and provider_pref == 'groq' and groq_key:
+        try:
+            raw_groq = os.environ.get('GROQ_MODEL', '').strip()
+            model_name = raw_groq if (raw_groq and raw_groq not in DEPRECATED_MODELS) else 'llama-3.1-8b-instant'
+            # Para tareas 'smart' con tools complejas, si existe Gemini, es mucho más fiable que llama-3.1-8b
+            if tier == 'smart' and tools and gemini_key:
+                gem_models = _gemini_order_for_tier()
+                llm = _build_gemini(gem_models[0], min(temperature, 0.2), max_tokens, timeout_s=22)
+                logger.info(f"[ASISTENTE LLM] Escalando tier='smart' con tools a Gemini: {gem_models[0]}")
+                for alt_gem in gem_models[1:]:
+                    try:
+                        all_fallbacks.append(_build_gemini(alt_gem, min(temperature, 0.2), max_tokens, timeout_s=18))
+                    except Exception:
+                        pass
+                all_fallbacks.append(_build_groq(model_name, temperature, max_tokens))
+            else:
+                llm = _build_groq(model_name, temperature, max_tokens)
+                logger.info(f"[ASISTENTE LLM] Primario Groq ({tier}): {model_name}")
+                if gemini_key:
+                    for alt_gem in _gemini_order_for_tier():
+                        try:
+                            all_fallbacks.append(_build_gemini(alt_gem, min(temperature, 0.2), max_tokens, timeout_s=18))
+                        except Exception:
+                            pass
+        except Exception as eg_groq:
+            logger.error(f"[ASISTENTE LLM] Error inicializando Groq: {eg_groq}")
+            llm = None
+
+    # 3. Fallback a Gemini si falló el primario anterior
+    if not llm and gemini_key:
+        try:
+            gem_models = _gemini_order_for_tier()
+            llm = _build_gemini(gem_models[0], min(temperature, 0.2), max_tokens, timeout_s=22)
+            for alt_gem in gem_models[1:]:
+                try:
+                    all_fallbacks.append(_build_gemini(alt_gem, min(temperature, 0.2), max_tokens, timeout_s=18))
+                except Exception:
+                    pass
+        except Exception as eg2:
+            logger.error(f"[ASISTENTE LLM] Error en fallback Gemini: {eg2}")
+            llm = None
+
+    # 4. Anthropic Claude
     if not llm and anthropic_key:
         from langchain_anthropic import ChatAnthropic
         model_name = os.environ.get('ANTHROPIC_MODEL', 'claude-3-5-haiku-20241022')
@@ -193,7 +212,7 @@ def get_llm(tools: Optional[List] = None, temperature: float = 0.3, max_tokens: 
             max_tokens=max_tokens,
             api_key=anthropic_key
         )
-    # 3. OpenAI (GPT-4o mini)
+    # 5. OpenAI
     elif not llm and openai_key:
         from langchain_openai import ChatOpenAI
         model_name = os.environ.get('OPENAI_MODEL', 'gpt-4o-mini')
@@ -203,31 +222,13 @@ def get_llm(tools: Optional[List] = None, temperature: float = 0.3, max_tokens: 
             max_tokens=max_tokens,
             api_key=openai_key
         )
-    # 4. Groq (Llama 3.1 8B instant / Llama 3.3 70B versatile)
+    # 6. Último recurso Groq
     elif not llm and groq_key:
-        from langchain_groq import ChatGroq
-        model_name = os.environ.get('GROQ_MODEL', 'llama-3.1-8b-instant')
-        llm = ChatGroq(
-            model=model_name,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            api_key=groq_key
-        )
-        fallback_model = os.environ.get('GROQ_FALLBACK_MODEL', '')
-        if fallback_model and fallback_model != model_name:
-            try:
-                all_fallbacks.append(ChatGroq(
-                    model=fallback_model,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    api_key=groq_key
-                ))
-            except Exception:
-                pass
+        raw_groq = os.environ.get('GROQ_MODEL', '').strip()
+        model_name = raw_groq if (raw_groq and raw_groq not in DEPRECATED_MODELS) else 'llama-3.1-8b-instant'
+        llm = _build_groq(model_name, temperature, max_tokens)
 
-
-
-    # Enlace de herramientas y fallbacks en cascada completa
+    # Enlace de herramientas y fallbacks en cascada
     if llm:
         if all_fallbacks:
             if tools:
@@ -247,6 +248,16 @@ def get_llm(tools: Optional[List] = None, temperature: float = 0.3, max_tokens: 
             return llm
 
     return None
+
+
+def get_llm_fast(tools: Optional[List] = None, temperature: float = 0.0, max_tokens: int = 450):
+    """Shortcut para modelo ultra-rápido y económico (Planificador, triaje, consultas simples)."""
+    return get_llm(tools=tools, temperature=temperature, max_tokens=max_tokens, tier="fast")
+
+
+def get_llm_smart(tools: Optional[List] = None, temperature: float = 0.15, max_tokens: int = 900):
+    """Shortcut para modelo de razonamiento y tool-calling multitarea (Dirección / tareas compuestas)."""
+    return get_llm(tools=tools, temperature=temperature, max_tokens=max_tokens, tier="smart")
 
 def extraer_texto(content) -> str:
     """

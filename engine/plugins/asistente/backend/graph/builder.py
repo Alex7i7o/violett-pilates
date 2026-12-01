@@ -93,10 +93,18 @@ def build_asistente_graph():
         # NUNCA activar Return-Direct si:
         # 1. El usuario es la Dueña ('DUENA') o el agente es 'agente_direccion':
         #    Deby requiere soporte multitarea, razonamiento en cadena (iteración) y consolidación ejecutiva.
-        # 2. Se ejecutaron múltiples tools (len(mensajes_tools) > 1):
+        # 2. Se ejecutaron múltiples tools (len(mensajes_tools) > 1) o el plan tiene más de 1 tarea:
         #    El LLM debe sintetizar y reportar el estado de cada tool/alumna ejecutada, nunca descartar las anteriores.
+        plan_tareas = state.get("plan_tareas") or []
+        es_simple = state.get("es_consulta_simple", True)
         es_respuesta_directa = False
-        if target_agent != 'agente_direccion' and rol_user != 'DUENA' and len(mensajes_tools) == 1:
+        if (
+            target_agent != 'agente_direccion'
+            and rol_user != 'DUENA'
+            and len(mensajes_tools) == 1
+            and len(plan_tareas) <= 1
+            and es_simple
+        ):
             ultimo_tool_msg = mensajes_tools[-1] if mensajes_tools else None
             texto_tool = getattr(ultimo_tool_msg, 'content', '') if ultimo_tool_msg else ''
             if isinstance(texto_tool, str) and len(texto_tool.strip()) >= 20:

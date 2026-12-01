@@ -66,15 +66,16 @@ REGLAS CONVERSACIONALES:
 {FORMATO_WHATSAPP_RULES}
 """
 
-    llm = get_llm(tools=RECEPCIONISTA_TOOLS, max_tokens=400)
+    tools_plan = state.get("tools_planificadas") or []
+    rec_map = {t.name: t for t in RECEPCIONISTA_TOOLS if hasattr(t, 'name')}
+    tools_filtradas = [rec_map[n] for n in tools_plan if n in rec_map] if tools_plan else RECEPCIONISTA_TOOLS
+
+    llm = get_llm(tools=tools_filtradas, tier="fast", max_tokens=450)
     if not llm:
         return {"messages": [], "agente_responsable": "agente_recepcionista"}
 
     messages = state["messages"]
-    sys_msg = SystemMessage(
-        content=sys_prompt,
-        additional_kwargs={"cache_control": {"type": "ephemeral"}}
-    )
+    sys_msg = SystemMessage(content=sys_prompt)
 
     filtered_messages = [m for m in messages if not isinstance(m, SystemMessage)]
     full_messages = [sys_msg] + filtered_messages

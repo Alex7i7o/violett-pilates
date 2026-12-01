@@ -12,10 +12,12 @@ from ..tools.turnos_tools import (
 )
 from ..tools.finanzas_tools import (
     obtener_planes_y_precios,
-    consultar_estado_plan_alumna
+    consultar_estado_plan_alumna,
+    obtener_datos_transferencia_estudio
 )
 from ..tools.gestion_tools import derivar_a_atencion_humana
 from .base import get_llm, FORMATO_WHATSAPP_RULES, get_current_date_str
+from .planner import formatear_plan_para_ejecutor
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +32,10 @@ TURNOS_TOOLS = [
     enviar_ubicacion_gps_estudio,
     obtener_planes_y_precios,
     consultar_estado_plan_alumna,
+    obtener_datos_transferencia_estudio,
     derivar_a_atencion_humana
 ]
+TURNOS_TOOLS_BY_NAME = {t.name: t for t in TURNOS_TOOLS if hasattr(t, 'name')}
 
 SYSTEM_PROMPT_TURNOS = """Sos el Agente Especialista en Turnos y Reservas de Violett Pilates ✦.
 Tu objetivo es gestionar con empatía, calidez y máxima precisión la disponibilidad, reservas y cancelaciones de Pilates Reformer.
@@ -79,6 +83,10 @@ def agente_turnos_node(state):
     nombre_user = state.get("nombre_usuario", "") or "Alumna"
     u_id = state.get("usuario_id", "")
     phone = state.get("phone", "")
+    plan_resumen = state.get("plan_resumen") or ""
+    plan_tareas = state.get("plan_tareas") or []
+    bloque_plan = formatear_plan_para_ejecutor(plan_resumen, plan_tareas)
+
     sys_prompt = SYSTEM_PROMPT_TURNOS.format(
         fecha_hoy=fecha_hoy,
         nombre_usuario=nombre_user,
@@ -86,16 +94,21 @@ def agente_turnos_node(state):
         phone=phone,
         formato_rules=FORMATO_WHATSAPP_RULES
     )
+    if bloque_plan:
+        sys_prompt = f"{sys_prompt}\n\n{bloque_plan}"
 
-    llm = get_llm(tools=TURNOS_TOOLS)
+    tools_plan = state.get("tools_planificadas") or []
+    tools_filtradas = [TURNOS_TOOLS_BY_NAME[n] for n in tools_plan if n in TURNOS_TOOLS_BY_NAME]
+    if not tools_filtradas:
+        tools_filtradas = TURNOS_TOOLS
+
+    tier = "fast" if state.get("es_consulta_simple") else "smart"
+    llm = get_llm(tools=tools_filtradas, tier=tier, max_tokens=650)
     if not llm:
         return {"messages": [], "agente_responsable": "agente_turnos"}
 
     messages = state["messages"]
-    sys_msg = SystemMessage(
-        content=sys_prompt,
-        additional_kwargs={"cache_control": {"type": "ephemeral"}}
-    )
+    sys_msg = SystemMessage(content=sys_prompt)
 
     filtered_messages = [m for m in messages if not isinstance(m, SystemMessage)]
     full_messages = [sys_msg] + filtered_messages

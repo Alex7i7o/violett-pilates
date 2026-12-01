@@ -9,6 +9,7 @@ from ..tools.finanzas_tools import (
 from ..tools.turnos_tools import consultar_turnos_disponibles
 from ..tools.gestion_tools import derivar_a_atencion_humana
 from .base import get_llm, FORMATO_WHATSAPP_RULES, get_current_date_str
+from .planner import formatear_plan_para_ejecutor
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,7 @@ FINANZAS_TOOLS = [
     consultar_a_la_duena,
     derivar_a_atencion_humana
 ]
+FINANZAS_TOOLS_BY_NAME = {t.name: t for t in FINANZAS_TOOLS if hasattr(t, 'name')}
 
 SYSTEM_PROMPT_FINANZAS = """Sos el Agente Especialista en Planes, Membresías y Pagos de Violett Pilates ✦.
 Tu objetivo es informar a las clientas y alumnas sobre los abonos disponibles, estado de sus créditos y medios de pago con máxima calidez y claridad humana.
@@ -49,20 +51,29 @@ POLÍTICAS CLAVE DE MEMBRESÍAS Y PAGOS:
 
 def agente_finanzas_node(state):
     fecha_hoy = get_current_date_str()
+    bloque_plan = formatear_plan_para_ejecutor(
+        state.get("plan_resumen") or "",
+        state.get("plan_tareas") or [],
+    )
     sys_prompt = SYSTEM_PROMPT_FINANZAS.format(
         fecha_hoy=fecha_hoy,
         formato_rules=FORMATO_WHATSAPP_RULES
     )
+    if bloque_plan:
+        sys_prompt = f"{sys_prompt}\n\n{bloque_plan}"
 
-    llm = get_llm(tools=FINANZAS_TOOLS)
+    tools_plan = state.get("tools_planificadas") or []
+    tools_filtradas = [FINANZAS_TOOLS_BY_NAME[n] for n in tools_plan if n in FINANZAS_TOOLS_BY_NAME]
+    if not tools_filtradas:
+        tools_filtradas = FINANZAS_TOOLS
+
+    tier = "fast" if state.get("es_consulta_simple") else "smart"
+    llm = get_llm(tools=tools_filtradas, tier=tier, max_tokens=600)
     if not llm:
         return {"messages": [], "agente_responsable": "agente_finanzas"}
 
     messages = state["messages"]
-    sys_msg = SystemMessage(
-        content=sys_prompt,
-        additional_kwargs={"cache_control": {"type": "ephemeral"}}
-    )
+    sys_msg = SystemMessage(content=sys_prompt)
 
     filtered_messages = [m for m in messages if not isinstance(m, SystemMessage)]
     full_messages = [sys_msg] + filtered_messages
