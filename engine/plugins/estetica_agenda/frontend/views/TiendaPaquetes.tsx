@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { api } from '@/lib/api';
 import { useClientConfig } from '@/context/ClientConfigContext';
 import { toast } from 'sonner';
@@ -12,6 +13,7 @@ import {
 import { ShoppingBag, Tag, ChevronDown, Copy, Check, MessageCircle } from 'lucide-react';
 
 export const TiendaPaquetes = () => {
+  const navigate = useNavigate();
   const config = useClientConfig();
   const [servicios, setServicios] = useState<any[]>([]);
   const [reglas, setReglas] = useState<any[]>([]);
@@ -66,6 +68,9 @@ export const TiendaPaquetes = () => {
       });
       if (res.data?.init_point) {
         window.location.href = res.data.init_point;
+      } else if (res.data?.type === 'free') {
+        toast.success(res.data?.message || '¡Paquete acreditado en tu billetera!');
+        navigate('/mi-cuenta');
       } else if (res.data?.type === 'alias') {
         setAliasModalInfo(res.data.info || {});
       } else {

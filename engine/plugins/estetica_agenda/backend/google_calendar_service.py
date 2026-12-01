@@ -59,12 +59,18 @@ def _get_credentials():
 
 
 def get_calendar_id():
-    cal_id = os.environ.get('GOOGLE_CALENDAR_ID')
+    cal_id = os.environ.get('GOOGLE_CALENDAR_ID', '').strip()
+    if not cal_id:
+        try:
+            from backend_core.plugin_loader import get_plugin_config
+            cal_id = str(get_plugin_config('estetica').get('google_calendar_id', '')).strip()
+        except Exception:
+            cal_id = ''
     if not cal_id and CRED_CONFIG_FILE.exists():
         try:
             with open(CRED_CONFIG_FILE, 'r', encoding='utf-8') as f:
                 cfg = json.load(f)
-                cal_id = cfg.get('calendar_id')
+                cal_id = cfg.get('calendar_id', '')
         except Exception:
             pass
     return cal_id or DEFAULT_CALENDAR_ID

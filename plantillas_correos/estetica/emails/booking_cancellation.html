@@ -5,18 +5,17 @@
     
     <p>Hola {{ nombre }},</p>
     
-    <p>Te confirmamos que tu turno ha sido cancelado exitosamente.</p>
+    <p>Te confirmamos que tu turno en Violett Est&eacute;tica ha sido cancelado correctamente.</p>
     
-    <div class="info-box" style="background-color: #F5F5F7; border-radius: 16px; padding: 24px; margin: 28px 0;">
-        <p style="margin: 0 0 12px 0;"><strong>Clase:</strong> {{ clase_nombre }}</p>
+    <div class="info-box" style="background-color: #F9F6ED; border: 1px solid #E8DCC4; border-radius: 16px; padding: 24px; margin: 28px 0;">
+        <p style="margin: 0 0 12px 0;"><strong>Tratamiento:</strong> {{ servicio_nombre|default:clase_nombre }}</p>
         <p style="margin: 0 0 12px 0;"><strong>D&iacute;a:</strong> {{ fecha }}</p>
         <p style="margin: 0;"><strong>Horario:</strong> {{ hora }} hs</p>
     </div>
     
-    <p>Si la cancelaci&oacute;n se realiz&oacute; con la anticipaci&oacute;n permitida, se te ha devuelto la clase a tu plan.</p>
+    <p>{% if credito_devuelto %}La sesi&oacute;n fue reintegrada autom&aacute;ticamente a tu billetera para que puedas usarla en otra fecha.{% else %}Si necesit&aacute;s coordinar una nueva fecha, pod&eacute;s hacerlo desde tu portal.{% endif %}</p>
 
     <div class="button-wrapper">
-        <!-- Replaced app_url / appended part so it links to agenda correctly -->
         <a href="{{ app_url }}" class="button">Agendar nuevo turno</a>
     </div>
 {% endblock %}

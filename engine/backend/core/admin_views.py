@@ -844,6 +844,9 @@ class ConfiguracionView(views.APIView):
     
     def get_config_path(self):
         from django.conf import settings
+        env_path = os.environ.get('CLIENT_CONFIG_PATH')
+        if env_path and os.path.exists(env_path):
+            return env_path
         primary = os.path.join(settings.BASE_DIR, 'config', 'client-config.json')
         if os.path.exists(primary):
             return primary
@@ -907,10 +910,12 @@ class ConfiguracionView(views.APIView):
             with open(config_path, 'w', encoding='utf-8') as f:
                 json.dump(cfg, f, indent=2, ensure_ascii=False)
 
-            # Mantener sincronizado también config_pilates si existe
+            # Mantener sincronizado solo con la carpeta de su propia marca (nunca cruzar Pilates <-> Estética)
             try:
                 from django.conf import settings
-                backup_config_path = os.path.join(settings.BASE_DIR.parent.parent, 'config_pilates', 'client-config.json')
+                cid = str(cfg.get('client_id', '')).lower()
+                brand_dir = 'config_estetica' if 'estetica' in cid else 'config_pilates'
+                backup_config_path = os.path.join(settings.BASE_DIR.parent.parent, brand_dir, 'client-config.json')
                 if os.path.exists(backup_config_path) and os.path.abspath(backup_config_path) != os.path.abspath(config_path):
                     with open(backup_config_path, 'w', encoding='utf-8') as f_bak:
                         json.dump(cfg, f_bak, indent=2, ensure_ascii=False)

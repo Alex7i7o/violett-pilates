@@ -36,6 +36,8 @@ export const EsteticaAgendaAdmin = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('TODOS');
   const [servicioFilter, setServicioFilter] = useState('TODOS');
+  const [dateFromFilter, setDateFromFilter] = useState('');
+  const [dateToFilter, setDateToFilter] = useState('');
 
   // Modal Nuevo Turno Manual
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
@@ -211,6 +213,8 @@ export const EsteticaAgendaAdmin = () => {
     return turnos.filter(t => {
       if (statusFilter !== 'TODOS' && t.estado !== statusFilter) return false;
       if (servicioFilter !== 'TODOS' && String(t.servicio) !== String(servicioFilter)) return false;
+      if (dateFromFilter && t.fecha < dateFromFilter) return false;
+      if (dateToFilter && t.fecha > dateToFilter) return false;
       if (searchTerm.trim()) {
         const q = searchTerm.toLowerCase();
         const nombreCompleto = `${t.usuario_detalle?.nombre || ''} ${t.usuario_detalle?.apellido || ''}`.toLowerCase();
@@ -223,7 +227,7 @@ export const EsteticaAgendaAdmin = () => {
       }
       return true;
     });
-  }, [turnos, statusFilter, servicioFilter, searchTerm]);
+  }, [turnos, statusFilter, servicioFilter, dateFromFilter, dateToFilter, searchTerm]);
 
   const kpisDia = useMemo(() => {
     return {
@@ -385,40 +389,87 @@ export const EsteticaAgendaAdmin = () => {
           </div>
         </div>
       ) : (
-        <div className="bg-white p-4 rounded-2xl border border-neutral-200 grid grid-cols-1 sm:grid-cols-3 gap-3 shadow-2xs">
-          <div className="relative">
-            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400" />
-            <input
-              type="text"
-              placeholder="Buscar paciente o servicio..."
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-              className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-neutral-200 text-sm"
-            />
+        <div className="bg-white p-4 rounded-2xl border border-neutral-200 space-y-3 shadow-2xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="relative">
+              <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-neutral-400" />
+              <input
+                type="text"
+                placeholder="Buscar paciente o servicio..."
+                value={searchTerm}
+                onChange={e => setSearchTerm(e.target.value)}
+                className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-neutral-200 text-sm"
+              />
+            </div>
+            <select
+              value={servicioFilter}
+              onChange={e => setServicioFilter(e.target.value)}
+              className="p-2.5 rounded-xl border border-neutral-200 text-sm bg-white"
+            >
+              <option value="TODOS">Todos los tratamientos</option>
+              {servicios.map(s => (
+                <option key={s.id} value={s.id}>
+                  {s.nombre}
+                </option>
+              ))}
+            </select>
+            <select
+              value={statusFilter}
+              onChange={e => setStatusFilter(e.target.value)}
+              className="p-2.5 rounded-xl border border-neutral-200 text-sm bg-white"
+            >
+              <option value="TODOS">Todos los estados</option>
+              <option value="CONFIRMADA">Confirmados</option>
+              <option value="ASISTIO">Asistió</option>
+              <option value="NO_ASISTIO">Ausente</option>
+              <option value="CANCELADA">Cancelados</option>
+            </select>
           </div>
-          <select
-            value={servicioFilter}
-            onChange={e => setServicioFilter(e.target.value)}
-            className="p-2.5 rounded-xl border border-neutral-200 text-sm bg-white"
-          >
-            <option value="TODOS">Todos los tratamientos</option>
-            {servicios.map(s => (
-              <option key={s.id} value={s.id}>
-                {s.nombre}
-              </option>
-            ))}
-          </select>
-          <select
-            value={statusFilter}
-            onChange={e => setStatusFilter(e.target.value)}
-            className="p-2.5 rounded-xl border border-neutral-200 text-sm bg-white"
-          >
-            <option value="TODOS">Todos los estados</option>
-            <option value="CONFIRMADA">Confirmados</option>
-            <option value="ASISTIO">Asistió</option>
-            <option value="NO_ASISTIO">Ausente</option>
-            <option value="CANCELADA">Cancelados</option>
-          </select>
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-neutral-100">
+            <div className="flex items-center gap-1.5 text-xs text-neutral-500">
+              <span className="font-semibold">Desde:</span>
+              <input
+                type="date"
+                value={dateFromFilter}
+                onChange={e => setDateFromFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-neutral-200 text-xs text-neutral-800"
+              />
+            </div>
+            <div className="flex items-center gap-1.5 text-xs text-neutral-500">
+              <span className="font-semibold">Hasta:</span>
+              <input
+                type="date"
+                value={dateToFilter}
+                onChange={e => setDateToFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-neutral-200 text-xs text-neutral-800"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setDateFromFilter(todayStr);
+                setDateToFilter(todayStr);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-primary-light text-primary-main text-xs font-bold hover:opacity-90"
+            >
+              Hoy
+            </button>
+            {(searchTerm || statusFilter !== 'TODOS' || servicioFilter !== 'TODOS' || dateFromFilter || dateToFilter) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchTerm('');
+                  setStatusFilter('TODOS');
+                  setServicioFilter('TODOS');
+                  setDateFromFilter('');
+                  setDateToFilter('');
+                }}
+                className="px-3 py-1.5 rounded-lg border border-neutral-200 text-neutral-600 text-xs font-semibold hover:bg-neutral-50"
+              >
+                Limpiar filtros
+              </button>
+            )}
+          </div>
         </div>
       )}
 

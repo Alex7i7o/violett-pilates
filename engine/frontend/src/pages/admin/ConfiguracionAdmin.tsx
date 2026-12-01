@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../../lib/api';
+import { useClientConfig } from '../../context/ClientConfigContext';
 import { Card, CardHeader, CardTitle, CardContent } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { Badge } from '../../components/ui/Badge';
@@ -37,6 +38,8 @@ export interface StaffNumber {
 }
 
 export function ConfiguracionAdmin() {
+  const clientConfig = useClientConfig();
+  const isEstetica = clientConfig.client_id === 'violett_estetica';
   const [config, setConfig] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -231,6 +234,239 @@ export function ConfiguracionAdmin() {
     return (
       <div className="flex items-center justify-center min-h-[50vh]">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-main"></div>
+      </div>
+    );
+  }
+
+  // Vista dedicada y aislada para Violett Estética (sin alterar la vista de Pilates)
+  if (isEstetica) {
+    const estCfg = config?.plugin_config?.estetica || {};
+    const pagosCfg = config?.plugin_config?.pagos || {};
+    const aliasInfo = pagosCfg.alias_info || {};
+    const metodoActivo = pagosCfg.metodo_activo || 'alias';
+
+    const updateEsteticaField = (section: string, key: string, value: any) => {
+      setConfig((prev: any) => ({
+        ...prev,
+        plugin_config: {
+          ...prev.plugin_config,
+          [section]: {
+            ...(prev.plugin_config?.[section] || {}),
+            [key]: value,
+          },
+        },
+      }));
+    };
+
+    const updateAliasField = (key: string, value: string) => {
+      setConfig((prev: any) => ({
+        ...prev,
+        plugin_config: {
+          ...prev.plugin_config,
+          pagos: {
+            ...(prev.plugin_config?.pagos || {}),
+            alias_info: {
+              ...(prev.plugin_config?.pagos?.alias_info || {}),
+              [key]: value,
+            },
+          },
+        },
+      }));
+    };
+
+    return (
+      <div className="w-full max-w-5xl mx-auto space-y-6 pb-12">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-primary-light/50 pb-5">
+          <div>
+            <h1 className="text-3xl font-bold text-foreground tracking-tight font-serif">
+              Configuración — Violett Estética
+            </h1>
+            <p className="text-sm text-muted mt-1">
+              Gestioná el modo de cobro (Mercado Pago / Alias / Sin Cobro), políticas de cancelación y datos del centro.
+            </p>
+          </div>
+          <Button
+            onClick={() => handleSave()}
+            disabled={saving}
+            className="flex items-center gap-2 bg-primary-main text-white shadow-sm hover:bg-primary-hover px-5 py-2.5 rounded-xl font-medium"
+          >
+            <Save className="w-4 h-4" />
+            {saving ? 'Guardando...' : 'Guardar Cambios'}
+          </Button>
+        </div>
+
+        {/* Bloque 1: Modo de Cobro (equivalente a Toggle MP de WordPress + Alias) */}
+        <Card className="border border-neutral-200/90 shadow-sm rounded-2xl">
+          <CardHeader className="bg-neutral-50/70 border-b border-neutral-200/70 py-4 px-6">
+            <CardTitle className="text-base font-bold text-foreground flex items-center gap-2">
+              <Building className="w-4 h-4 text-primary-main" />
+              Modalidad de Cobro Online y Transferencias
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="p-6 space-y-5">
+            <div>
+              <label className="block text-sm font-semibold text-neutral-900 mb-2">
+                Método activo en Tienda y Reservas
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {[
+                  {
+                    id: 'alias',
+                    title: 'Transferencia / Alias',
+                    desc: 'Muestra Alias/CBU y botón de comprobante por WhatsApp.',
+                  },
+                  {
+                    id: 'mercadopago',
+                    title: 'Mercado Pago Online',
+                    desc: 'Redirige a Checkout MP y acredita sesiones automáticamente.',
+                  },
+                  {
+                    id: 'sin_cobro',
+                    title: 'Sin Cobro Online',
+                    desc: 'Permite reservar turnos o activar paquetes sin cobrar en la web.',
+                  },
+                ].map(opt => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => updateEsteticaField('pagos', 'metodo_activo', opt.id)}
+                    className={`p-4 rounded-xl border-2 text-left transition-all ${
+                      metodoActivo === opt.id
+                        ? 'border-primary-main bg-primary-light/50 shadow-xs'
+                        : 'border-neutral-200 bg-white hover:border-neutral-300'
+                    }`}
+                  >
+                    <p className="font-bold text-sm text-neutral-900">{opt.title}</p>
+                    <p className="text-xs text-neutral-500 mt-1">{opt.desc}</p>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-neutral-100">
+              <div>
+                <label className="block text-xs font-bold uppercase text-neutral-600 mb-1">Alias / CVU</label>
+                <input
+                  type="text"
+                  value={aliasInfo.alias || ''}
+                  onChange={e => updateAliasField('alias', e.target.value)}
+                  placeholder="Ej: VIOLETT.ESTETICA"
+                  className="w-full p-2.5 text-sm border border-neutral-300 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold uppercase text-neutral-600 mb-1">CBU (opcional)</label>
+                <input
+                  type="text"
+                  value={aliasInfo.cbu || ''}
+                  onChange={e => updateAliasField('cbu', e.target.value)}
+                  placeholder="22 dígitos"
+                  className="w-full p-2.5 text-sm border border-neutral-300 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold uppercase text-neutral-600 mb-1">Titular de la Cuenta</label>
+                <input
+                  type="text"
+                  value={aliasInfo.titular || ''}
+                  onChange={e => updateAliasField('titular', e.target.value)}
+                  placeholder="Débora Zárate"
+                  className="w-full p-2.5 text-sm border border-neutral-300 rounded-xl"
+                />
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Bloque 2: Políticas de Agenda y Paquetes */}
+        <Card className="border border-neutral-200/90 shadow-sm rounded-2xl">
+          <CardHeader className="bg-neutral-50/70 border-b border-neutral-200/70 py-4 px-6">
+            <CardTitle className="text-base font-bold text-foreground flex items-center gap-2">
+              <Clock className="w-4 h-4 text-primary-main" />
+              Reglas de Agenda, Paquetes y Centro
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="p-6 space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-bold uppercase text-neutral-600 mb-1">
+                  Anticipación mínima cancelar / reprogramar (hs)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="72"
+                  value={estCfg.horas_limite_cancelacion ?? 24}
+                  onChange={e => updateEsteticaField('estetica', 'horas_limite_cancelacion', parseInt(e.target.value, 10) || 0)}
+                  className="w-full p-2.5 text-sm border border-neutral-300 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold uppercase text-neutral-600 mb-1">
+                  Vigencia de paquetes (días)
+                </label>
+                <input
+                  type="number"
+                  min="7"
+                  max="365"
+                  value={estCfg.duracion_paquete_dias ?? 30}
+                  onChange={e => updateEsteticaField('estetica', 'duracion_paquete_dias', parseInt(e.target.value, 10) || 30)}
+                  className="w-full p-2.5 text-sm border border-neutral-300 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold uppercase text-neutral-600 mb-1">
+                  Margen reserva mismo día (min)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="240"
+                  value={estCfg.margen_reserva_minutos ?? 30}
+                  onChange={e => updateEsteticaField('estetica', 'margen_reserva_minutos', parseInt(e.target.value, 10) || 0)}
+                  className="w-full p-2.5 text-sm border border-neutral-300 rounded-xl"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-neutral-100">
+              <div>
+                <label className="block text-xs font-bold uppercase text-neutral-600 mb-1">
+                  Dirección del Centro Estético
+                </label>
+                <input
+                  type="text"
+                  value={estCfg.direccion || 'Comisionado Indart 2822, San Justo'}
+                  onChange={e => updateEsteticaField('estetica', 'direccion', e.target.value)}
+                  className="w-full p-2.5 text-sm border border-neutral-300 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold uppercase text-neutral-600 mb-1">
+                  WhatsApp de Contacto (sin +)
+                </label>
+                <input
+                  type="text"
+                  value={config?.contact_phone || '5491164142172'}
+                  onChange={e => setConfig((prev: any) => ({ ...prev, contact_phone: e.target.value }))}
+                  className="w-full p-2.5 text-sm font-mono border border-neutral-300 rounded-xl"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs font-bold uppercase text-neutral-600 mb-1">
+                  ID del Calendario de Google (Email del calendario de Estética)
+                </label>
+                <input
+                  type="text"
+                  value={estCfg.google_calendar_id || ''}
+                  onChange={e => updateEsteticaField('estetica', 'google_calendar_id', e.target.value)}
+                  placeholder="Ej: estetica@violett.com.ar (si está vacío usa variable GOOGLE_CALENDAR_ID)"
+                  className="w-full p-2.5 text-sm font-mono border border-neutral-300 rounded-xl"
+                />
+              </div>
+            </div>
+          </CardContent>
+        </Card>
       </div>
     );
   }

@@ -11,6 +11,7 @@ const modules = import.meta.glob([
   '@plugins/pagos/frontend/routes.tsx',
   '@plugins/webpush/frontend/routes.tsx',
   '@plugins/analitica/frontend/routes.tsx',
+  '@plugins/resenas/frontend/routes.tsx',
   '@plugins/estetica_servicios/frontend/routes.tsx',
   '@plugins/estetica_paquetes/frontend/routes.tsx',
   '@plugins/estetica_agenda/frontend/routes.tsx',

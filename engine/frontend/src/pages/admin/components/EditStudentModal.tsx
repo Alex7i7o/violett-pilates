@@ -371,6 +371,49 @@ export function EditStudentModal({ isOpen, onClose, alumno: rawAlumno, onUpdate,
     }
   };
 
+  const handleAddBilletera = async () => {
+    if (!alumno?.id || !selectedServicio) {
+      toast.error('Seleccioná un servicio para acreditar sesiones.');
+      return;
+    }
+    const sesiones = Math.max(1, Number(cantidadToAdd) || 1);
+    setLoading(true);
+    try {
+      await api.post('/billeteras/', {
+        usuario: alumno.id,
+        servicio: selectedServicio,
+        sesiones_totales: sesiones,
+        sesiones_restantes: sesiones,
+        estado: 'ACTIVO',
+      });
+      toast.success(`Se acreditaron ${sesiones} sesión(es) en la billetera.`);
+      setSelectedServicio('');
+      setCantidadToAdd(1);
+      const res = await api.get(`/billeteras/?usuario=${alumno.id}`);
+      setBilleteras(res.data || []);
+      onUpdate(false);
+    } catch (e: any) {
+      toast.error(e.response?.data?.detail || 'Error al acreditar sesiones');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleUpdateBilletera = async (billeteraId: string, sesionesActuales: number, delta: number) => {
+    const nuevasSesiones = Math.max(0, Number(sesionesActuales) + delta);
+    try {
+      await api.patch(`/billeteras/${billeteraId}/`, {
+        sesiones_restantes: nuevasSesiones,
+      });
+      const res = await api.get(`/billeteras/?usuario=${alumno.id}`);
+      setBilleteras(res.data || []);
+      toast.success('Saldo de sesiones actualizado');
+      onUpdate(false);
+    } catch (e: any) {
+      toast.error(e.response?.data?.detail || 'Error al actualizar sesiones');
+    }
+  };
+
   const handleReactivarPlanSubmit = async () => {
     if (!alumno?.id) return;
     setLoadingReactivar(true);

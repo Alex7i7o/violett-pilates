@@ -17,6 +17,7 @@ import {
 } from 'fireseed-ui';
 import { Calendar as CalendarIcon, Clock, Sparkles, CheckCircle2, WalletCards, ArrowLeft, ShoppingBag, MapPin } from 'lucide-react';
 import { api } from '@/lib/api';
+import { useClientConfig } from '@/context/ClientConfigContext';
 import { toast } from 'sonner';
 
 const calcularHoraFinStr = (horaInicio: string, duracionMinutos: number): string => {
@@ -32,6 +33,9 @@ const calcularHoraFinStr = (horaInicio: string, duracionMinutos: number): string
 export const BookingFunnel = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const config = useClientConfig();
+  const metodoPago = (config as any)?.plugin_config?.pagos?.metodo_activo || 'alias';
+  const direccionCentro = (config as any)?.plugin_config?.estetica?.direccion || 'Comisionado Indart 2822, San Justo';
 
   const [step, setStep] = useState(1);
   const [servicios, setServicios] = useState<any[]>([]);
@@ -43,6 +47,7 @@ export const BookingFunnel = () => {
   const [selectedHora, setSelectedHora] = useState<string>('');
 
   const [loading, setLoading] = useState(false);
+  const [payingSingle, setPayingSingle] = useState(false);
 
   useEffect(() => {
     Promise.all([
@@ -102,6 +107,27 @@ export const BookingFunnel = () => {
       toast.error(error.response?.data?.detail || 'Ocurrió un error al agendar.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handlePaySingleSession = async () => {
+    if (!selectedServicio || !fecha || !selectedHora) return;
+    try {
+      setPayingSingle(true);
+      const res = await api.post('/pagos/checkout/', {
+        servicio_id: selectedServicio.id,
+        fecha: fecha,
+        hora_inicio: selectedHora,
+      });
+      if (res.data?.init_point) {
+        window.location.href = res.data.init_point;
+      } else {
+        toast.error('No se pudo iniciar el checkout de Mercado Pago.');
+      }
+    } catch (error: any) {
+      toast.error(error.response?.data?.detail || 'Error al iniciar el pago.');
+    } finally {
+      setPayingSingle(false);
     }
   };
 
@@ -290,11 +316,15 @@ export const BookingFunnel = () => {
                 </div>
               </div>
 
-              {sesionesServicioActual === 0 && (
+              {sesionesServicioActual === 0 && metodoPago !== 'sin_cobro' && (
                 <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <p className="font-bold text-sm mb-0.5">No tenés sesiones activas para {selectedServicio?.nombre}</p>
-                    <p className="text-neutral-600">Para confirmar la reserva necesitarás adquirir un paquete en la tienda.</p>
+                    <p className="text-neutral-600">
+                      {metodoPago === 'mercadopago'
+                        ? 'Podrás abonar la sesión individual al confirmar o adquirir un paquete con descuento en la tienda.'
+                        : 'Para confirmar la reserva necesitarás adquirir un paquete en la tienda.'}
+                    </p>
                   </div>
                   <Link to="/tienda">
                     <Button
@@ -424,7 +454,7 @@ export const BookingFunnel = () => {
                     <span className="text-neutral-500 flex items-center gap-1">
                       <MapPin size={13} className="text-[#C5A059]" /> Ubicación
                     </span>
-                    <span className="text-[#34236F] text-right">Comisionado Indart 2822, San Justo</span>
+                    <span className="text-[#34236F] text-right">{direccionCentro}</span>
                   </div>
                   <div className="flex justify-between py-2">
                     <span className="text-neutral-500">Tu saldo actual</span>
@@ -435,9 +465,9 @@ export const BookingFunnel = () => {
                 </div>
               </div>
 
-              {sesionesServicioActual > 0 ? (
+              {sesionesServicioActual > 0 || metodoPago === 'sin_cobro' ? (
                 <FeedbackButton
-                  initialText="CONFIRMAR Y AGENDAR (Usa 1 sesión)"
+                  initialText={sesionesServicioActual > 0 ? 'CONFIRMAR Y AGENDAR (Usa 1 sesión)' : 'CONFIRMAR Y AGENDAR TURNO'}
                   loadingText="Sincronizando con Google Calendar..."
                   successText="¡Turno Agendado con Éxito!"
                   variant="solid"
@@ -446,6 +476,33 @@ export const BookingFunnel = () => {
                   onClick={handleConfirm}
                   className="w-full !bg-[#C5A059] hover:!bg-[#B38E4C] !text-white font-bold text-sm shadow-md shadow-[#C5A059]/25 cursor-pointer py-4 rounded-xl"
                 />
+              ) : metodoPago === 'mercadopago' ? (
+                <div className="space-y-3">
+                  <Button
+                    variant="solid"
+                    size="lg"
+                    disabled={payingSingle}
+                    onClick={() => {
+                      haptics.impact();
+                      handlePaySingleSession();
+                    }}
+                    className="w-full !bg-[#C5A059] !text-white hover:!bg-[#B38E4C] font-bold text-sm flex items-center justify-center gap-2 py-4 rounded-xl shadow-md shadow-[#C5A059]/25"
+                  >
+                    {payingSingle
+                      ? 'Redirigiendo a Mercado Pago...'
+                      : `PAGAR 1 SESIÓN ($${parseFloat(selectedServicio?.precio_base || '0').toLocaleString('es-AR')}) Y RESERVAR`}
+                  </Button>
+                  <Link to="/tienda" className="block">
+                    <Button
+                      variant="outline"
+                      size="md"
+                      onClick={() => haptics.light()}
+                      className="w-full border-[#C5A059]/40 text-[#34236F] hover:bg-[#F9F6ED] font-semibold text-xs flex items-center justify-center gap-2 py-3 rounded-xl"
+                    >
+                      <ShoppingBag size={14} /> O ahorrá comprando un paquete con descuento
+                    </Button>
+                  </Link>
+                </div>
               ) : (
                 <div className="space-y-3">
                   <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs">

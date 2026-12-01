@@ -2,12 +2,153 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAdminUser
+from django.apps import apps
 from django.utils import timezone
 from django.db.models import Count, Avg, Sum
 from django.conf import settings
 from core.models import Usuario, Turno, Reserva
 from .models import MetricaInteractiva, RegistroFacturacion
 import datetime
+
+
+def _build_estetica_analytics(month: int, year: int, now):
+    """Calcula las métricas de analítica específicas para Violett Estética sin afectar Pilates."""
+    from plugins.estetica_agenda.backend.models import ReservaEstetica
+    from plugins.estetica_paquetes.backend.models import BilleteraCliente
+
+    metricas = MetricaInteractiva.objects.filter(fecha__month=month, fecha__year=year)
+    emails_logged = metricas.filter(tipo='EMAIL').count()
+    wpps_logged = metricas.filter(tipo='WPP').count()
+
+    reservas_mes = ReservaEstetica.objects.select_related('usuario', 'servicio').filter(
+        fecha__month=month, fecha__year=year
+    )
+    confirmadas_o_asistidas = reservas_mes.filter(estado__in=['CONFIRMADA', 'ASISTIO', 'NO_ASISTIO'])
+    canceladas = reservas_mes.filter(estado='CANCELADA').count()
+    asistieron = reservas_mes.filter(estado='ASISTIO').count()
+    auto_reservas = confirmadas_o_asistidas.count()
+    auto_cancels = canceladas
+
+    clientes = Usuario.objects.filter(rol='CLIENTE')
+    total_alumnos = clientes.count()
+    nuevos_alumnos = clientes.filter(created_at__month=month, created_at__year=year).count()
+
+    # Paquetes / Billeteras vendidas en el mes
+    billeteras_mes = BilleteraCliente.objects.select_related('usuario', 'servicio').filter(
+        fecha_compra__month=month, fecha_compra__year=year
+    ).order_by('-fecha_compra')
+
+    total_facturacion = 0.0
+    desglose_map = {}
+    detalles_facturacion = []
+    for b in billeteras_mes:
+        precio_unit = float(b.servicio.precio_base or 0)
+        monto_est = round(precio_unit * int(b.sesiones_totales or 0), 2)
+        total_facturacion += monto_est
+        srv_nombre = b.servicio.nombre
+        if srv_nombre not in desglose_map:
+            desglose_map[srv_nombre] = {'plan_nombre': srv_nombre, 'total': 0.0, 'cantidad': 0}
+        desglose_map[srv_nombre]['total'] += monto_est
+        desglose_map[srv_nombre]['cantidad'] += 1
+
+        nom = f"{b.usuario.nombre or ''} {b.usuario.apellido or ''}".strip() or b.usuario.email
+        detalles_facturacion.append({
+            'id': str(b.id),
+            'fecha': b.fecha_compra.strftime('%d/%m/%Y'),
+            'fecha_corta': b.fecha_compra.strftime('%d/%m/%Y'),
+            'alumno_id': str(b.usuario.id),
+            'alumno_nombre': nom,
+            'alumno_email': b.usuario.email,
+            'alumno_telefono': getattr(b.usuario, 'telefono', '') or '',
+            'plan_nombre': f"{srv_nombre} ({b.sesiones_totales} ses.)",
+            'monto': monto_est,
+            'suscripcion_id': str(b.id),
+            'suscripcion_estado': b.estado,
+            'clases_restantes': b.sesiones_restantes,
+            'clases_totales': b.sesiones_totales,
+            'fecha_vencimiento': b.fecha_vencimiento.strftime('%d/%m/%Y') if b.fecha_vencimiento else None,
+        })
+
+    desglose_planes = sorted(desglose_map.values(), key=lambda x: -x['total'])
+
+    # Demografía básica desde Usuario
+    generos = {'F': 0, 'M': 0, 'O': 0, 'N': 0}
+    edades = {'<20': 0, '20-30': 0, '31-40': 0, '41-50': 0, '>50': 0}
+    suma_edades = 0
+    count_edades = 0
+    for c in clientes:
+        sx = getattr(c, 'sexo', None)
+        if sx in generos:
+            generos[sx] += 1
+        fn = getattr(c, 'fecha_nacimiento', None)
+        if fn:
+            edad = now.date().year - fn.year - ((now.date().month, now.date().day) < (fn.month, fn.day))
+            suma_edades += edad
+            count_edades += 1
+            if edad < 20:
+                edades['<20'] += 1
+            elif edad <= 30:
+                edades['20-30'] += 1
+            elif edad <= 40:
+                edades['31-40'] += 1
+            elif edad <= 50:
+                edades['41-50'] += 1
+            else:
+                edades['>50'] += 1
+    promedio_edad = round(suma_edades / count_edades) if count_edades > 0 else 0
+
+    # Heatmap por día de semana y hora
+    heatmap = {}
+    for r in confirmadas_o_asistidas:
+        dia = r.fecha.isoweekday()
+        hora = r.hora_inicio.strftime('%H:%M')
+        key = f"{dia}-{hora}"
+        if key not in heatmap:
+            heatmap[key] = {'dia': dia, 'hora': hora, 'count': 0}
+        heatmap[key]['count'] += 1
+    max_slot = max((v['count'] for v in heatmap.values()), default=1)
+    heatmap_data = [
+        {'dia': v['dia'], 'hora': v['hora'], 'ocupacion_promedio': round((v['count'] / max_slot) * 100)}
+        for v in heatmap.values()
+    ]
+
+    total_emails = max(emails_logged, nuevos_alumnos + billeteras_mes.count() + auto_reservas)
+    minutos_ahorrados = (auto_reservas * 5) + (auto_cancels * 5) + (total_emails * 3) + (wpps_logged * 3) + (nuevos_alumnos * 10)
+    horas_ahorradas = int(round(minutos_ahorrados / 60)) if minutos_ahorrados >= 600 else round(minutos_ahorrados / 60, 1)
+    tasa_autogestion = 100 if (auto_reservas + auto_cancels) > 0 else 0
+    tasa_asistencia = round((asistieron / auto_reservas) * 100) if auto_reservas > 0 else 0
+
+    return Response({
+        'valor': {
+            'horas_ahorradas': horas_ahorradas,
+            'auto_reservas': auto_reservas,
+            'auto_cancels': auto_cancels,
+            'emails_enviados': total_emails,
+            'wpps_enviados': wpps_logged,
+            'tasa_autogestion': tasa_autogestion,
+        },
+        'comunidad': {
+            'total_alumnos': total_alumnos,
+            'nuevos_alumnos': nuevos_alumnos,
+            'promedio_edad': promedio_edad,
+            'distribucion_genero': generos,
+            'distribucion_edad': edades,
+        },
+        'facturacion': {
+            'total': round(total_facturacion, 2),
+            'desglose_planes': desglose_planes,
+            'detalles': detalles_facturacion,
+        },
+        'operatividad': {
+            'promedio_ocupacion': tasa_asistencia,
+            'clases_dictadas': auto_reservas,
+            'clases_llenas': asistieron,
+            'porcentaje_clases_llenas': tasa_asistencia,
+            'clases_canceladas': canceladas,
+            'heatmap': heatmap_data,
+        },
+    })
+
 
 class AnaliticaDashboardView(APIView):
     permission_classes = [IsAdminUser]
@@ -16,6 +157,9 @@ class AnaliticaDashboardView(APIView):
         now = timezone.now()
         month = int(request.query_params.get('month', now.month))
         year = int(request.query_params.get('year', now.year))
+
+        if apps.is_installed('plugins.estetica_agenda.backend'):
+            return _build_estetica_analytics(month, year, now)
         
         # Helper to filter by month/year
         def in_month(qs, date_field):

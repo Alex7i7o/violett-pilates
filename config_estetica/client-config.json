@@ -1,6 +1,6 @@
 {
   "client_id": "violett_estetica",
-  "business_name": "Violett Est\u00e9tica",
+  "business_name": "Violett Estética",
   "domain": "estetica.violett.com.ar",
   "theme": {
     "primary_main": "#C5A059",
@@ -19,7 +19,7 @@
   },
   "copywriting": {
     "hero_title": "Realza tu belleza natural",
-    "hero_subtitle": "Reserva tu turno de est\u00e9tica online",
+    "hero_subtitle": "Reserva tu turno de estética online",
     "cta_login": "Ingresar al Portal"
   },
   "active_plugins": [
@@ -33,5 +33,29 @@
     "analitica",
     "webpush"
   ],
-  "contact_phone": "5491164142172"
+  "contact_phone": "5491164142172",
+  "plugin_config": {
+    "core": {
+      "horas_limite_cancelacion": 24,
+      "horas_evaluacion_automatica": 24
+    },
+    "estetica": {
+      "direccion": "Comisionado Indart 2822, San Justo",
+      "horas_limite_cancelacion": 24,
+      "duracion_paquete_dias": 30,
+      "margen_reserva_minutos": 30,
+      "google_calendar_id": ""
+    },
+    "pagos": {
+      "metodo_activo": "alias",
+      "alias_info": {
+        "alias": "VIOLETT.ESTETICA",
+        "cbu": "",
+        "titular": "Débora Zárate"
+      },
+      "mercadopago": {
+        "enabled": false
+      }
+    }
+  }
 }

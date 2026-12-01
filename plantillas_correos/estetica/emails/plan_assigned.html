@@ -1,22 +1,21 @@
 {% extends "emails/base.html" %}
 
 {% block content %}
-    <h1>&iexcl;Nuevo Plan Activo!</h1>
+    <h1>&iexcl;Nuevo Paquete Activo!</h1>
     
     <p>Hola {{ nombre }},</p>
     
-    <p>Te confirmamos que ya ten&eacute;s tu nuevo plan activo en tu cuenta.</p>
+    <p>Te confirmamos que ya ten&eacute;s sesiones acreditadas en tu billetera de Violett Est&eacute;tica.</p>
     
-    <div class="info-box" style="background-color: #F5F5F7; border-radius: 16px; padding: 24px; margin: 28px 0;">
-        <p style="margin: 0 0 12px 0;"><strong>Plan:</strong> {{ plan_nombre }}</p>
-        <p style="margin: 0 0 12px 0;"><strong>Clases Disponibles:</strong> {{ clases_restantes }}</p>
+    <div class="info-box" style="background-color: #F9F6ED; border: 1px solid #E8DCC4; border-radius: 16px; padding: 24px; margin: 28px 0;">
+        <p style="margin: 0 0 12px 0;"><strong>Paquete:</strong> {{ plan_nombre }}</p>
+        <p style="margin: 0 0 12px 0;"><strong>Sesiones Disponibles:</strong> {{ clases_restantes }}</p>
         <p style="margin: 0;"><strong>V&aacute;lido hasta:</strong> {{ fecha_vencimiento }}</p>
     </div>
     
-    <p>&iexcl;No cuelgues y empez&aacute; a reservar tus clases de la semana!</p>
+    <p>Ya pod&eacute;s ingresar a tu portal para elegir el d&iacute;a y horario de tu pr&oacute;xima sesi&oacute;n.</p>
 
     <div class="button-wrapper">
-        <!-- Replaced app_url / appended part so it links properly -->
-        <a href="{{ app_url }}" class="button">Agendar turnos</a>
+        <a href="{{ app_url }}" class="button">Agendar mi turno</a>
     </div>
 {% endblock %}

@@ -1,13 +1,21 @@
+# Developed by FireSeed - Fueling Innovation
 import datetime
+from django.db import transaction
+from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_time
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import api_view, permission_classes, action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
+from backend_core.plugin_loader import get_plugin_config
 from core.models import Usuario
 from .models import DisponibilidadDia, ReservaEstetica
-from .whatsapp_service import notificar_reserva_estetica_creada
+from .notifications import (
+    notificar_reserva_estetica_creada,
+    notificar_reserva_estetica_reprogramada,
+    notificar_reserva_estetica_cancelada,
+)
 from .google_calendar_service import (
     crear_evento_calendario,
     actualizar_evento_calendario,
@@ -19,10 +27,47 @@ from plugins.estetica_servicios.backend.models import ServicioEstetica
 from plugins.estetica_paquetes.backend.models import BilleteraCliente
 
 
+def _get_estetica_rules() -> dict:
+    est_cfg = get_plugin_config('estetica') or {}
+    core_cfg = get_plugin_config('core') or {}
+    pagos_cfg = get_plugin_config('pagos') or {}
+    return {
+        'horas_limite_cancelacion': int(
+            est_cfg.get('horas_limite_cancelacion', core_cfg.get('horas_limite_cancelacion', 24))
+        ),
+        'margen_reserva_minutos': int(est_cfg.get('margen_reserva_minutos', 30)),
+        'metodo_pago_activo': pagos_cfg.get('metodo_activo', 'alias'),
+    }
+
+
 def calcular_hora_fin(fecha: datetime.date, hora_inicio: datetime.time, duracion_minutos: int) -> datetime.time:
     dt_inicio = datetime.datetime.combine(fecha, hora_inicio)
     dt_fin = dt_inicio + datetime.timedelta(minutes=duracion_minutos)
     return dt_fin.time()
+
+
+def _validar_regla_anticipacion(reserva: ReservaEstetica, is_admin: bool):
+    """
+    Aplica la regla de anticipación (por defecto 24hs con 5 min de gracia) para pacientes.
+    Los administradores pueden modificar/cancelar en cualquier momento.
+    """
+    if is_admin:
+        return
+    rules = _get_estetica_rules()
+    horas_limite = rules['horas_limite_cancelacion']
+    if horas_limite <= 0:
+        return
+
+    now_local = timezone.localtime(timezone.now())
+    turno_naive = datetime.datetime.combine(reserva.fecha, reserva.hora_inicio)
+    turno_local = timezone.make_aware(turno_naive, now_local.tzinfo)
+    diff_seconds = (turno_local - now_local).total_seconds()
+
+    # Margen de gracia de 5 minutos (300 segundos), igual que en la versión WordPress
+    if diff_seconds < (horas_limite * 3600 - 300):
+        raise ValidationError({
+            'detail': f'Solo con {horas_limite}hs de anticipación se puede modificar o cancelar un turno.'
+        })
 
 
 def verificar_solapamiento(fecha: datetime.date, hora_inicio: datetime.time, hora_fin: datetime.time, exclude_id=None) -> bool:
@@ -42,10 +87,12 @@ def verificar_solapamiento(fecha: datetime.date, hora_inicio: datetime.time, hor
 
 
 def devolver_sesion_billetera(usuario, servicio) -> bool:
+    hoy = timezone.localdate()
     billetera = BilleteraCliente.objects.filter(
         usuario=usuario,
         servicio=servicio,
-        estado__in=['ACTIVO', 'AGOTADO']
+        estado__in=['ACTIVO', 'AGOTADO'],
+        fecha_vencimiento__gte=hoy,
     ).order_by('-fecha_compra').first()
     if not billetera:
         return False
@@ -56,6 +103,14 @@ def devolver_sesion_billetera(usuario, servicio) -> bool:
         billetera.estado = 'ACTIVO'
     billetera.save()
     return True
+
+
+def marcar_billeteras_vencidas(usuario=None):
+    hoy = timezone.localdate()
+    qs = BilleteraCliente.objects.filter(estado='ACTIVO', fecha_vencimiento__lt=hoy)
+    if usuario is not None:
+        qs = qs.filter(usuario=usuario)
+    qs.update(estado='VENCIDO')
 
 
 class DisponibilidadDiaViewSet(viewsets.ModelViewSet):
@@ -80,6 +135,14 @@ class ReservaEsteticaViewSet(viewsets.ModelViewSet):
         fecha = self.request.query_params.get('fecha')
         if fecha:
             qs = qs.filter(fecha=fecha)
+
+        fecha_desde = self.request.query_params.get('fecha_desde')
+        if fecha_desde:
+            qs = qs.filter(fecha__gte=fecha_desde)
+
+        fecha_hasta = self.request.query_params.get('fecha_hasta')
+        if fecha_hasta:
+            qs = qs.filter(fecha__lte=fecha_hasta)
 
         estado = self.request.query_params.get('estado')
         if estado:
@@ -116,35 +179,46 @@ class ReservaEsteticaViewSet(viewsets.ModelViewSet):
                 except Usuario.DoesNotExist:
                     raise ValidationError({'detail': 'El paciente seleccionado no existe.'})
 
+        rules = _get_estetica_rules()
+        metodo_pago = rules['metodo_pago_activo']
         descontar_raw = self.request.data.get('descontar_credito', True)
         descontar_credito = descontar_raw not in [False, 'false', 'False', '0', 0] if is_admin else True
 
-        if descontar_credito:
-            billetera = BilleteraCliente.objects.filter(
-                usuario=target_user,
-                servicio=servicio,
-                estado='ACTIVO',
-                sesiones_restantes__gt=0
-            ).order_by('fecha_vencimiento', 'fecha_compra').first()
+        # Actualizar billeteras vencidas FUERA de la transacción de reserva para persistir el estado VENCIDO incluso si falla el booking
+        marcar_billeteras_vencidas(usuario=target_user)
+        hoy = timezone.localdate()
 
-            if not billetera:
-                if is_admin:
+        with transaction.atomic():
+            if descontar_credito:
+                billetera = BilleteraCliente.objects.select_for_update().filter(
+                    usuario=target_user,
+                    servicio=servicio,
+                    estado='ACTIVO',
+                    sesiones_restantes__gt=0,
+                    fecha_vencimiento__gte=hoy,
+                ).order_by('fecha_vencimiento', 'fecha_compra').first()
+
+                if billetera:
+                    billetera.sesiones_restantes -= 1
+                    if billetera.sesiones_restantes <= 0:
+                        billetera.sesiones_restantes = 0
+                        billetera.estado = 'AGOTADO'
+                    billetera.save()
+                elif not is_admin and metodo_pago == 'sin_cobro':
+                    # Modo sin cobro online activo (equivalente a Toggle MP OFF en WordPress)
+                    pass
+                else:
+                    if is_admin:
+                        raise ValidationError({
+                            'detail': 'El paciente no tiene sesiones vigentes en su billetera para este servicio. Podés acreditarle sesiones desde su ficha o desmarcar "Descontar sesión de billetera".'
+                        })
                     raise ValidationError({
-                        'detail': 'El paciente no tiene sesiones disponibles en su billetera para este servicio. Podés acreditarle sesiones desde su ficha o desmarcar "Descontar sesión de billetera".'
+                        'detail': 'No tenés sesiones vigentes para este servicio. Por favor, adquirí un paquete en la tienda.'
                     })
-                raise ValidationError({
-                    'detail': 'No tienes sesiones disponibles para este servicio. Por favor, adquiere un paquete en la tienda.'
-                })
 
-            billetera.sesiones_restantes -= 1
-            if billetera.sesiones_restantes <= 0:
-                billetera.sesiones_restantes = 0
-                billetera.estado = 'AGOTADO'
-            billetera.save()
+            reserva = serializer.save(usuario=target_user, hora_fin=hora_fin)
 
-        reserva = serializer.save(usuario=target_user, hora_fin=hora_fin)
-
-        # Sincronización en segundo plano con Google Calendar (sin romper si falla conexión externa)
+        # Sincronización con Google Calendar (sin romper la transacción si falla conexión externa)
         try:
             event_id = crear_evento_calendario(reserva)
             if event_id:
@@ -153,11 +227,8 @@ class ReservaEsteticaViewSet(viewsets.ModelViewSet):
         except Exception as e:
             print('[GOOGLE CALENDAR] Error sincronizando creación de turno:', e)
 
-        # Notificación WhatsApp
-        try:
-            notificar_reserva_estetica_creada(target_user, reserva)
-        except Exception as e:
-            print('[WHATSAPP] Error enviando mensaje', e)
+        # Notificaciones reales (WhatsApp, Email, WebPush) tras confirmar commit
+        transaction.on_commit(lambda: notificar_reserva_estetica_creada(target_user, reserva))
 
     def perform_update(self, serializer):
         instance = self.get_object()
@@ -178,7 +249,6 @@ class ReservaEsteticaViewSet(viewsets.ModelViewSet):
 
         reserva = serializer.save(hora_fin=hora_fin)
 
-        # Sincronización con Google Calendar
         try:
             actualizar_evento_calendario(reserva)
         except Exception as e:
@@ -196,8 +266,10 @@ class ReservaEsteticaViewSet(viewsets.ModelViewSet):
             return Response({'detail': 'Este turno ya se encuentra cancelado.'}, status=status.HTTP_400_BAD_REQUEST)
 
         is_admin = request.user.rol == 'ADMIN'
+        _validar_regla_anticipacion(reserva, is_admin)
+
         devolver_raw = request.data.get('devolver_credito', True)
-        devolver_credito = devolver_raw not in [False, 'false', 'False', '0', 0]
+        devolver_credito = devolver_raw not in [False, 'false', 'False', '0', 0] if is_admin else True
 
         credito_devuelto = False
         if devolver_credito:
@@ -206,11 +278,15 @@ class ReservaEsteticaViewSet(viewsets.ModelViewSet):
         reserva.estado = 'CANCELADA'
         reserva.save()
 
-        # Eliminar/Actualizar evento en Google Calendar
         try:
             cancelar_evento_calendario(reserva)
         except Exception as e:
             print('[GOOGLE CALENDAR] Error cancelando evento:', e)
+
+        try:
+            notificar_reserva_estetica_cancelada(reserva.usuario, reserva, credito_devuelto=credito_devuelto)
+        except Exception as e:
+            print('[NOTIFICACIONES ESTETICA] Error enviando aviso de cancelación:', e)
 
         data = self.get_serializer(reserva).data
         data['credito_devuelto'] = credito_devuelto
@@ -221,6 +297,9 @@ class ReservaEsteticaViewSet(viewsets.ModelViewSet):
         reserva = self.get_object()
         if reserva.estado == 'CANCELADA':
             return Response({'detail': 'No se puede reprogramar un turno cancelado.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        is_admin = request.user.rol == 'ADMIN'
+        _validar_regla_anticipacion(reserva, is_admin)
 
         fecha_str = request.data.get('fecha')
         hora_str = request.data.get('hora_inicio')
@@ -246,11 +325,15 @@ class ReservaEsteticaViewSet(viewsets.ModelViewSet):
         reserva.estado = 'CONFIRMADA'
         reserva.save()
 
-        # Sincronizar nueva fecha y hora con Google Calendar
         try:
             actualizar_evento_calendario(reserva)
         except Exception as e:
             print('[GOOGLE CALENDAR] Error reprogramando evento:', e)
+
+        try:
+            notificar_reserva_estetica_reprogramada(reserva.usuario, reserva)
+        except Exception as e:
+            print('[NOTIFICACIONES ESTETICA] Error enviando aviso de reprogramación:', e)
 
         return Response(self.get_serializer(reserva).data, status=status.HTTP_200_OK)
 
@@ -272,6 +355,10 @@ def get_disponibilidad(request):
     except ValueError:
         return Response({'error': 'Formato de fecha inválido (YYYY-MM-DD)'}, status=status.HTTP_400_BAD_REQUEST)
 
+    hoy = timezone.localdate()
+    if fecha < hoy:
+        return Response([])
+
     try:
         servicio = ServicioEstetica.objects.get(id=servicio_id)
     except ServicioEstetica.DoesNotExist:
@@ -287,12 +374,17 @@ def get_disponibilidad(request):
     if exclude_reserva_id:
         reservas_dia = reservas_dia.exclude(id=exclude_reserva_id)
 
-    # Consultar eventos bloqueados de Google Calendar (FreeBusy)
     ocupados_google = []
     try:
         ocupados_google = consultar_ocupados_google(fecha)
     except Exception as e:
         print('[GOOGLE CALENDAR] Error consultando FreeBusy:', e)
+
+    rules = _get_estetica_rules()
+    now_local = timezone.localtime(timezone.now())
+    min_allowed_dt = None
+    if fecha == hoy:
+        min_allowed_dt = (now_local + datetime.timedelta(minutes=rules['margen_reserva_minutos'])).replace(tzinfo=None)
 
     slots = []
     current_time = datetime.datetime.combine(fecha, dia_config.hora_apertura)
@@ -309,6 +401,11 @@ def get_disponibilidad(request):
         slot_end = current_time + duracion
         slot_start_time = current_time.time()
         slot_end_time = slot_end.time()
+
+        # Descartar horarios pasados si se consulta el día de hoy
+        if min_allowed_dt and current_time < min_allowed_dt:
+            current_time += duracion
+            continue
 
         # Check breaks
         is_break = False

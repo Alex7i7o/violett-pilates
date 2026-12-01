@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { api } from '@/lib/api';
+import { useClientConfig } from '@/context/ClientConfigContext';
 import { toast } from 'sonner';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -26,10 +27,38 @@ import {
 
 export const ClientDashboard = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const config = useClientConfig();
+  const horasLimiteCancelacion = Number(
+    (config as any)?.plugin_config?.estetica?.horas_limite_cancelacion ?? 24
+  );
   const [billeteras, setBilleteras] = useState<any[]>([]);
   const [turnos, setTurnos] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [showHistory, setShowHistory] = useState(false);
+
+  // Feedback al volver de Mercado Pago (?payment=success|failure|pending)
+  useEffect(() => {
+    const paymentStatus = searchParams.get('payment');
+    if (!paymentStatus) return;
+    if (paymentStatus === 'success') {
+      toast.success('¡Pago confirmado! Tus sesiones o turno ya se están acreditando en tu cuenta.');
+    } else if (paymentStatus === 'pending') {
+      toast.info('Tu pago quedó pendiente de acreditación. Te avisaremos en cuanto se confirme.');
+    } else if (paymentStatus === 'failure') {
+      toast.error('El pago fue rechazado o cancelado. Podés intentarlo nuevamente.');
+    }
+    searchParams.delete('payment');
+    setSearchParams(searchParams, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  const puedeModificarOCancelar = (turno: any): boolean => {
+    if (!horasLimiteCancelacion || horasLimiteCancelacion <= 0) return true;
+    const hora = String(turno.hora_inicio || '00:00').slice(0, 5);
+    const dt = new Date(`${turno.fecha}T${hora}:00`);
+    const diffHoras = (dt.getTime() - Date.now()) / (1000 * 60 * 60);
+    return diffHoras >= horasLimiteCancelacion - 5 / 60;
+  };
 
   // Modal Cancelar
   const [turnoToCancel, setTurnoToCancel] = useState<any | null>(null);
@@ -234,32 +263,52 @@ export const ClientDashboard = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 pt-3 border-t border-neutral-100">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        haptics.light();
-                        setTurnoToReschedule(turno);
-                        setNewFecha(turno.fecha);
-                        setNewHora('');
-                      }}
-                      className="flex-1 text-xs border-neutral-200 text-[#34236F] hover:border-[#C5A059] rounded-xl"
-                    >
-                      <CalendarClock size={13} className="mr-1.5" /> Reprogramar
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        haptics.warning();
-                        setTurnoToCancel(turno);
-                      }}
-                      className="text-xs text-rose-500 hover:text-rose-600 hover:bg-rose-50 rounded-xl"
-                    >
-                      <XCircle size={13} className="mr-1" /> Cancelar
-                    </Button>
-                  </div>
+                  {(() => {
+                    const habilitado = puedeModificarOCancelar(turno);
+                    return (
+                      <div className="space-y-2 pt-3 border-t border-neutral-100">
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              if (!habilitado) {
+                                toast.error(`Solo con ${horasLimiteCancelacion}hs de anticipación se puede modificar o cancelar un turno.`);
+                                return;
+                              }
+                              haptics.light();
+                              setTurnoToReschedule(turno);
+                              setNewFecha(turno.fecha);
+                              setNewHora('');
+                            }}
+                            className={`flex-1 text-xs border-neutral-200 text-[#34236F] hover:border-[#C5A059] rounded-xl ${!habilitado ? 'opacity-50' : ''}`}
+                          >
+                            <CalendarClock size={13} className="mr-1.5" /> Reprogramar
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              if (!habilitado) {
+                                toast.error(`Solo con ${horasLimiteCancelacion}hs de anticipación se puede modificar o cancelar un turno.`);
+                                return;
+                              }
+                              haptics.warning();
+                              setTurnoToCancel(turno);
+                            }}
+                            className={`text-xs text-rose-500 hover:text-rose-600 hover:bg-rose-50 rounded-xl ${!habilitado ? 'opacity-50' : ''}`}
+                          >
+                            <XCircle size={13} className="mr-1" /> Cancelar
+                          </Button>
+                        </div>
+                        {!habilitado && (
+                          <p className="text-[11px] text-neutral-400">
+                            Modificaciones y cancelaciones habilitadas hasta {horasLimiteCancelacion}hs antes del turno.
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               ))}
             </div>
