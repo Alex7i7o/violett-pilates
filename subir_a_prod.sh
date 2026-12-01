@@ -76,6 +76,12 @@ ssh root@$SERVER_IP << 'ENDSSH'
   docker compose restart backend_pilates backend_estetica nginx_proxy
   sleep 4
 
+  # Reconectar nginx_proxy a la red de FS Web si existe (para mantener fireseed.tech y alex.fireseed.tech activos)
+  NGINX_CID=$(docker compose ps -q nginx_proxy)
+  if [ -n "$NGINX_CID" ] && docker network ls --format '{{.Name}}' | grep -qx "fsweb_default"; then
+    docker network connect fsweb_default "$NGINX_CID" 2>/dev/null || true
+  fi
+
   echo "--- Verificando estado activo de los contenedores..."
   if ! docker compose ps backend_pilates | grep -q "Up"; then
     echo "❌ Error: El contenedor backend_pilates no quedó en estado 'Up'."
