@@ -83,16 +83,30 @@ ssh root@$SERVER_IP << 'ENDSSH'
   fi
 
   echo "--- Verificando estado activo de los contenedores..."
-  if ! docker compose ps backend_pilates | grep -q "Up"; then
-    echo "❌ Error: El contenedor backend_pilates no quedó en estado 'Up'."
+  for svc in backend_pilates frontend_pilates backend_estetica frontend_estetica nginx_proxy; do
+    if ! docker compose ps "$svc" | grep -q "Up"; then
+      echo "❌ Error: El contenedor $svc no quedó en estado 'Up'."
+      exit 1
+    fi
+  done
+
+  echo "--- Ejecutando Smoke Tests reales de rutas y aislamiento de marcas..."
+  docker compose exec -T nginx_proxy nginx -t
+  sleep 3
+  if ! curl -fsS -H "Host: violett.com.ar" -H "X-Forwarded-Proto: https" http://127.0.0.1/pilates/client-config.json | grep -q '"violett_pilates"'; then
+    echo "❌ Error: /pilates/ NO está sirviendo la app de Pilates (posible cruce de IP o build)."
     exit 1
   fi
-  if ! docker compose ps nginx_proxy | grep -q "Up"; then
-    echo "❌ Error: El contenedor nginx_proxy no quedó en estado 'Up'."
+  if ! curl -fsS -H "Host: violett.com.ar" -H "X-Forwarded-Proto: https" http://127.0.0.1/estetica/app/client-config.json | grep -q '"violett_estetica"'; then
+    echo "❌ Error: /estetica/app/ NO está sirviendo la app de Estética."
+    exit 1
+  fi
+  if ! curl -fsS -H "Host: violett.com.ar" -H "X-Forwarded-Proto: https" http://127.0.0.1/pilates/api/planes/ >/dev/null; then
+    echo "❌ Error: La API de Pilates (/pilates/api/planes/) no respondió HTTP 200."
     exit 1
   fi
 
-  echo "--- ¡Servicios y contenedores activos correctamente en el servidor!"
+  echo "--- ¡Servicios, contenedores y Smoke Tests verificados correctamente!"
 ENDSSH
 
 echo ""
