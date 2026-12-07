@@ -72,8 +72,9 @@ ssh root@$SERVER_IP << 'ENDSSH'
   echo "--- Aplicando migraciones Estética..."
   docker compose exec -T backend_estetica python manage.py migrate --noinput
 
-  echo "--- Reiniciando backend y proxy Nginx para refrescar resolución DNS e IPs..."
-  docker compose restart backend_pilates backend_estetica nginx_proxy
+  echo "--- Recreando proxy Nginx (monta el nuevo nginx.conf y refresca IPs) y reiniciando backends..."
+  docker compose restart backend_pilates backend_estetica
+  docker compose up -d --force-recreate nginx_proxy
   sleep 4
 
   # Reconectar nginx_proxy a la red de FS Web si existe (para mantener fireseed.tech y alex.fireseed.tech activos)
