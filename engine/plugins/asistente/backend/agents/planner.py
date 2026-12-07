@@ -51,7 +51,7 @@ CATALOGO_DUENA = """CATÁLOGO DE HERRAMIENTAS (ROL: DUEÑA / DIRECCIÓN):
 - cancelar_reserva_alumna_duena: Sacar/desanotar a 1 alumna de una clase puntual.
 - reprogramar_o_mover_reserva_alumna_duena: Mover a 1 alumna de un turno a otro.
 - mover_o_reprogramar_clase_completa_duena: Trasladar una clase entera (todas las alumnas y profe) a otro día/hora.
-- cancelar_o_eliminar_clase_agenda_duena: Cancelar/eliminar una clase puntual de la agenda diaria.
+- cancelar_o_eliminar_clase_agenda_duena: Cancelar/eliminar 1 clase puntual o TODAS las clases de un día entero (ej. feriado, todas_las_del_dia=True).
 - responder_propuesta_cancelacion_duena: Responder CANCELAR o MANTENER a una alerta de clase con 0-1 alumna.
 - apartar_camilla_duena: Bloquear/apartar una camilla (mantenimiento/dirección).
 - liberar_camilla_bloqueada_duena: Desbloquear una camilla apartada.

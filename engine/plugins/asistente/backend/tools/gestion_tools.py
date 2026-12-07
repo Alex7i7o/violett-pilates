@@ -2282,33 +2282,76 @@ def mover_o_reprogramar_clase_completa_duena(
 
 
 @tool
-def cancelar_o_eliminar_clase_agenda_duena(fecha_str: str, hora_str: str, cancelar_futuras_recurrentes: bool = False) -> str:
+def cancelar_o_eliminar_clase_agenda_duena(
+    fecha_str: str,
+    hora_str: str = "",
+    cancelar_futuras_recurrentes: bool = False,
+    todas_las_del_dia: bool = False,
+) -> str:
     """
-    Comando exclusivo de la dueña (Deby) para cancelar, suspender o borrar una clase puntual o recurrente directamente de la AGENDA diaria.
-    Úsalo cuando Deby pida borrar, suspender o cancelar una clase de un día específico o todas de acá en adelante
-    (ej: 'borrá la clase del sábado 21 a las 17hs', 'cancelá la clase de hoy a las 18hs',
-    'cancelá todas las clases de las 17hs de acá en adelante que se hayan generado en automático',
-    'borrá las clases de los sábados a las 5').
-    
+    Comando exclusivo de la dueña (Deby) para cancelar, suspender o borrar una clase puntual,
+    TODAS las clases de un día entero (ej: feriado o cierre puntual), o una clase recurrente de la AGENDA diaria.
+    Úsalo cuando Deby pida:
+    - Cancelar todas las clases de un día completo (ej: 'cancelá todas las clases de mañana lunes 7/12', 'martes 8/12 todas canceladas') -> pasar todas_las_del_dia=True (o hora_str="").
+    - Borrar/cancelar una clase puntual (ej: 'borrá la clase del sábado 21 a las 17hs', 'cancelá hoy 18hs') -> pasar fecha_str y hora_str.
+    - Borrar todas las clases futuras de un mismo día y horario -> pasar cancelar_futuras_recurrentes=True.
+
     Parámetros:
-    - fecha_str: Fecha de la clase ('hoy', 'mañana', 'lunes', 'sábado 21/11', '21/11/2026', '2026-11-21', etc.)
-    - hora_str: Horario de la clase ('17:00', '18hs', '5 de la tarde', etc.)
-    - cancelar_futuras_recurrentes: Si es True (o si Deby dijo 'todas las clases de acá en adelante', 'de los sábados', 'las que se generaron en automático'),
-      cancela/elimina no solo esta fecha sino todas las fechas futuras de ese mismo día y horario.
+    - fecha_str: Fecha de la clase ('hoy', 'mañana', 'lunes', 'lunes 7/12', '2026-12-07', etc.)
+    - hora_str: Horario de la clase ('17:00', '18hs', etc.). Dejar vacío "" o poner "todas" si se cancelan todas las del día.
+    - cancelar_futuras_recurrentes: True solo si pide borrar ese día+horario de acá en adelante para siempre.
+    - todas_las_del_dia: True cuando Deby pide cancelar/suspender TODAS las clases programadas de esa fecha completa.
     """
     try:
         from core.models import Turno, PlantillaTurno
         from django.utils import timezone
         from backend_core.hooks import registry
-        
-        target_date = resolver_fecha(fecha_str)
-        hora_clean = normalizar_hora_str(hora_str, fecha_str)
-        h_i, m_i = map(int, hora_clean.split(':'))
-        t_inicio = datetime.time(h_i, m_i)
 
+        target_date = resolver_fecha(fecha_str)
         dias_es = {1: 'Lunes', 2: 'Martes', 3: 'Miércoles', 4: 'Jueves', 5: 'Viernes', 6: 'Sábado', 7: 'Domingo'}
         dia_nom = dias_es.get(target_date.isoweekday(), 'Día')
         fecha_display = target_date.strftime('%d/%m/%Y')
+
+        hora_raw = (hora_str or "").strip().lower()
+        es_dia_completo = bool(todas_las_del_dia) or (
+            not cancelar_futuras_recurrentes
+            and hora_raw in ("", "todas", "todo", "todo el dia", "todo el día", "dia completo", "día completo")
+        )
+
+        # Cancelación de TODAS las clases de una fecha completa (ej. feriados o cierre del estudio)
+        if es_dia_completo:
+            turnos_dia = list(Turno.objects.filter(fecha=target_date).order_by('hora_inicio'))
+            if not turnos_dia:
+                return f"✦ No encontré clases programadas en la Agenda para el *{dia_nom} {fecha_display}*."
+
+            horarios_cancelados = []
+            total_devueltas = 0
+            for t in turnos_dia:
+                horarios_cancelados.append(t.hora_inicio.strftime('%H:%M'))
+                for r in t.reservas.filter(estado__in=['CONFIRMADA', 'PENDIENTE']):
+                    r.estado = 'CANCELADA_TIEMPO'
+                    r.save(update_fields=['estado'])
+                    total_devueltas += 1
+                    try:
+                        registry.execute('reserva_cancelada_a_tiempo', r)
+                    except Exception:
+                        pass
+                t.delete()
+
+            lista_hs = ", ".join(f"{h} hs" for h in horarios_cancelados)
+            msg_alumnas = (
+                f"\n• *Alumnas:* Se cancelaron y reintegraron los créditos de {total_devueltas} reserva(s)."
+                if total_devueltas > 0
+                else "\n• *Alumnas:* No había alumnas inscriptas en esas clases."
+            )
+            return (
+                f"✦ ¡Listo Deby! Cancelé y eliminé todas las clases del *{dia_nom} {fecha_display}* de la Agenda ✦\n\n"
+                f"• *Turnos retirados ({len(horarios_cancelados)}):* {lista_hs}.{msg_alumnas}"
+            )
+
+        hora_clean = normalizar_hora_str(hora_str, fecha_str)
+        h_i, m_i = map(int, hora_clean.split(':'))
+        t_inicio = datetime.time(h_i, m_i)
 
         # Si Deby pidió borrar todas las clases de acá en adelante que coincidan con ese día y horario
         if cancelar_futuras_recurrentes:

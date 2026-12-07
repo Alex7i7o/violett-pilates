@@ -27,12 +27,16 @@ def obtener_vision_llms_disponibles():
         try:
             from langchain_google_genai import ChatGoogleGenerativeAI
             candidatos_gemini = [
-                os.environ.get('GEMINI_VISION_MODEL', 'gemini-2.5-flash'),
-                'gemini-2.5-flash',
-                'gemini-2.5-flash-lite',
-                'gemini-2.0-flash',
+                os.environ.get('GEMINI_VISION_MODEL', 'gemini-3.5-flash-lite'),
+                'gemini-3.5-flash-lite',
+                'gemini-3.6-flash',
+                'gemini-3.8-flash',
             ]
-            deprecados = {'gemini-1.5-flash', 'gemini-1.5-pro', 'gemini-3.8-flash'}
+            deprecados = {
+                'gemini-1.5-flash', 'gemini-1.5-pro',
+                'gemini-2.0-flash', 'gemini-2.0-flash-lite',
+                'gemini-2.5-flash', 'gemini-2.5-flash-lite',
+            }
             vistos = set()
             for mod in candidatos_gemini:
                 if mod and mod not in vistos and mod not in deprecados:

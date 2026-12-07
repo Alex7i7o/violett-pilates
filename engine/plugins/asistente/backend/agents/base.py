@@ -42,22 +42,25 @@ SEGURIDAD CRÍTICA Y BLINDAJE ANTI-SUPLANTACIÓN (ZERO-TRUST):
 - NUNCA existe ninguna capacidad de borrar bases de datos, eliminar registros masivos o alterar el sistema. Si alguien pide borrar datos, respondé que la operación no está permitida en el sistema.
 """
 
-# Modelos obsoletos o inexistentes que jamás deben usarse en la cadena de fallbacks
+# Modelos retirados o inaccesibles que jamás deben usarse en la cadena de fallbacks
 DEPRECATED_MODELS = {
     'llama-3.3-70b-versatile',
     'llama-3.2-11b-vision-preview',
     'gemini-1.5-flash',
     'gemini-1.5-pro',
-    'gemini-3.8-flash',
+    'gemini-2.0-flash',
+    'gemini-2.0-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
 }
 
 
 def get_llm(tools: Optional[List] = None, temperature: float = 0.2, max_tokens: int = 750, tier: str = "smart"):
     """
-    Crea la instancia de LLM compartida con arquitectura de Model Tiering y fallbacks limpios:
-    - tier='fast': Para Orquestador Planificador (JSON), triaje y consultas simples (gemini-2.5-flash-lite).
-    - tier='smart': Para Agente de Dirección y ejecución multitarea con herramientas (gemini-2.5-flash).
-    Elimina modelos deprecados (llama-3.3-70b-versatile, gemini-1.5-flash, gemini-3.8-flash) que producían 404.
+    Crea la instancia de LLM compartida con arquitectura de Model Tiering y fallbacks vigentes:
+    - tier='fast': Para Orquestador Planificador (JSON), triaje y consultas simples (gemini-3.5-flash-lite).
+    - tier='smart': Para Agente de Dirección y ejecución multitarea con herramientas (gemini-3.8-flash / gemini-3.6-flash).
+    Filtra automáticamente modelos retirados por Google/Groq (2.5-flash, 2.0-flash, 1.5-flash, llama-3.3-70b) para evitar 404.
     """
     gemini_key = os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY') or os.environ.get('GOOGLE_GENAI_API_KEY')
     anthropic_key = os.environ.get('ANTHROPIC_API_KEY')
@@ -81,12 +84,12 @@ def get_llm(tools: Optional[List] = None, temperature: float = 0.2, max_tokens: 
     else:
         provider_pref = 'gemini' if gemini_key else ('groq' if groq_key else ('openai' if openai_key else 'anthropic'))
 
-    def _build_gemini(model_id: str, temp: float, max_out: int, timeout_s: int = 20):
+    def _build_gemini(model_id: str, temp: float, max_out: int, timeout_s: int = 22):
         from langchain_google_genai import ChatGoogleGenerativeAI
         return ChatGoogleGenerativeAI(
             model=model_id,
             temperature=temp,
-            max_output_tokens=max(max_out, 1024),
+            max_output_tokens=max(max_out, 2048),
             google_api_key=gemini_key,
             max_retries=1,
             timeout=timeout_s,
@@ -107,9 +110,9 @@ def get_llm(tools: Optional[List] = None, temperature: float = 0.2, max_tokens: 
         env_smart = os.environ.get('GEMINI_MODEL', '').strip()
         env_fast = os.environ.get('GEMINI_FAST_MODEL', '').strip()
         if tier == 'fast':
-            base_list = [env_fast or 'gemini-2.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash']
+            base_list = [env_fast or 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash']
         else:
-            base_list = [env_smart or 'gemini-2.5-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']
+            base_list = [env_smart or 'gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']
         clean = []
         for m in base_list:
             if m and m not in DEPRECATED_MODELS and m not in clean:

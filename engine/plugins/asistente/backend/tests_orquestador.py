@@ -10,7 +10,9 @@ class TestOrquestadorPlanAndExecute(unittest.TestCase):
         from plugins.asistente.backend.agents.base import DEPRECATED_MODELS
         self.assertIn("llama-3.3-70b-versatile", DEPRECATED_MODELS)
         self.assertIn("gemini-1.5-flash", DEPRECATED_MODELS)
-        self.assertIn("gemini-3.8-flash", DEPRECATED_MODELS)
+        self.assertIn("gemini-2.5-flash", DEPRECATED_MODELS)
+        self.assertNotIn("gemini-3.5-flash-lite", DEPRECATED_MODELS)
+        self.assertNotIn("gemini-3.8-flash", DEPRECATED_MODELS)
 
     def test_fast_path_saludo_y_cancelacion(self):
         from plugins.asistente.backend.agents.planner import _fast_path_plan
